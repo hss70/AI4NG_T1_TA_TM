@@ -14,6 +14,11 @@ Parameters:
     AllowedValues: [DISABLED, ENABLED]
     Description: Enable automatic ZIP processing after a synthetic session succeeds.
 
+  MiExecutionProfile:
+    Type: String
+    Default: serial
+    AllowedValues: [serial, parallel-2, parallel-8]
+
   ClassifierImageRef:
     Type: String
     Default: ":latest"
@@ -26,6 +31,24 @@ Parameters:
     Default: hss70@bath.ac.uk
     AllowedPattern: ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$
     ConstraintDescription: Must be a valid email address
+
+Mappings:
+  MiExecutionProfiles:
+    serial:
+      Vcpu: "1"
+      Memory: "4096"
+      Enabled: "0"
+      Workers: "1"
+    parallel-2:
+      Vcpu: "2"
+      Memory: "8192"
+      Enabled: "1"
+      Workers: "2"
+    parallel-8:
+      Vcpu: "16"
+      Memory: "57344"
+      Enabled: "1"
+      Workers: "8"
 
 Resources:
   # S3 Event Rule to trigger Lambda on new uploads
@@ -978,7 +1001,7 @@ Resources:
       State: ENABLED
       ComputeResources:
         Type: FARGATE
-        MaxvCpus: 1
+        MaxvCpus: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Vcpu]
         Subnets:
           Fn::Split:
             - ","
@@ -1019,9 +1042,9 @@ Resources:
         JobRoleArn: !GetAtt EEGBatchJobRole.Arn
         ResourceRequirements:
           - Type: VCPU
-            Value: "1"
+            Value: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Vcpu]
           - Type: MEMORY
-            Value: "4096"
+            Value: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Memory]
         NetworkConfiguration:
           AssignPublicIp: DISABLED
         Image: !Sub
@@ -1030,6 +1053,10 @@ Resources:
               Fn::ImportValue:
                 Fn::Sub: AI4NG-${Environment}-ClassifierECRRepositoryUri
         Environment:
+          - Name: PARALLEL_ENABLED
+            Value: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Enabled]
+          - Name: PARALLEL_WORKERS
+            Value: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Workers]
           - Name: UPLOAD_BUCKET
             Value:
               Fn::ImportValue:

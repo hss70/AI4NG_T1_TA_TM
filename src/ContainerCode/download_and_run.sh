@@ -52,6 +52,15 @@ export HOME_DIR="$WORK_DIR"
 export WORK_PATH="$WORK_DIR/Work"
 export OUTPUT_DIR="$WORK_DIR/Results"
 
+# Controlled by the deployment/task environment, not by uploaded metadata.
+# No parallel pool is opened by default.
+export PARALLEL_ENABLED="${PARALLEL_ENABLED:-0}"
+export PARALLEL_WORKERS="${PARALLEL_WORKERS:-1}"
+if [[ ! "$PARALLEL_ENABLED" =~ ^[01]$ ]] || [[ ! "$PARALLEL_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
+    log "ERROR: invalid PARALLEL_ENABLED or PARALLEL_WORKERS"
+    exit 2
+fi
+
 run_timed "mkdirs" mkdir -p \
   "$WORK_DIR/Dependents" \
   "$WORK_PATH/CSV/$USER_ID/$SESSION_NAME" \
@@ -81,7 +90,12 @@ if [[ -f "$METADATA_FILE" ]]; then
 
     while IFS="=" read -r key value; do
         key="${key//[^a-zA-Z0-9_]/_}"
-        if [[ ! $key =~ ^(USER_ID|SESSION_NAME|INPUT_FILE|UPLOAD_BUCKET|RESULTS_BUCKET)$ ]]; then
+        # Uploaded session metadata must not override task-controlled settings.
+        if [[ $key =~ ^(USER_ID|SESSION_NAME|SESSION_ID|SESSION_ID_CLEAN|INPUT_FILE|UPLOAD_BUCKET|RESULTS_BUCKET|WORK_DIR|HOME_DIR|WORK_PATH|OUTPUT_DIR|RESULTS_PATH|METADATA_FILE|MATLAB_RUNTIME_ROOT|PATH|LD_LIBRARY_PATH|LD_PRELOAD|BASH_ENV|ENV)$ ]] ||
+           [[ $key == PARALLEL_* || $key == BENCHMARK_* ]]; then
+            continue
+        fi
+        if [[ $key =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
             export "$key"="$value"
         fi
     done < <(jq -r 'to_entries[] | "\(.key)=\(.value | tostring)"' "$METADATA_FILE")
@@ -97,14 +111,26 @@ fi
 
 export LD_LIBRARY_PATH="/opt/matlabruntime/R2024b/runtime/glnxa64:/opt/matlabruntime/R2024b/bin/glnxa64:/opt/matlabruntime/R2024b/sys/os/glnxa64:/opt/matlabruntime/R2024b/sys/opengl/lib/glnxa64:/opt/matlabruntime/R2024b/extern/bin/glnxa64:${LD_LIBRARY_PATH:-}"
 
+ACTUAL_CORES=$(nproc 2>/dev/null || echo "unknown")
+log "Parallel diag: enabled=${PARALLEL_ENABLED}, requestedWorkers=${PARALLEL_WORKERS}, nproc=${ACTUAL_CORES}"
+
 log "Running MATLAB executable"
 matlab_start_epoch=$(date +%s)
 matlab_start_ms=$(now_ms)
 
-./run_FBCSP_Training.sh "${MATLAB_RUNTIME_ROOT:-/opt/matlabruntime/R2024b}" 2>&1 | while IFS= read -r line; do
+# Under errexit + pipefail, explicitly handle the pipeline so that a
+# failing MATLAB process retains its original exit code and error log.
+if ./run_FBCSP_Training.sh "${MATLAB_RUNTIME_ROOT:-/opt/matlabruntime/R2024b}" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
     echo "[SESSION_ID=${SESSION_ID_CLEAN}] $(ts) MATLAB $line"
-done
-EXIT_CODE=${PIPESTATUS[0]}
+done; then
+    EXIT_CODE=0
+else
+    pipeline_status=("${PIPESTATUS[@]}")
+    EXIT_CODE=${pipeline_status[0]}
+    if [[ $EXIT_CODE -eq 0 ]]; then
+        EXIT_CODE=${pipeline_status[1]}
+    fi
+fi
 
 matlab_end_ms=$(now_ms)
 matlab_end_epoch=$(date +%s)
