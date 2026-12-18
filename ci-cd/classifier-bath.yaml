@@ -5,11 +5,19 @@ Parameters:
     Type: String
     Description: Available GitHub connection authorised for hss70/AI4NG_T1_TA_TM in Bath
     AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[A-Za-z0-9-]+$'
+  EnablePathTriggers:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Automatically start only for relevant uni-prod file changes.
   DetectChanges:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
     Description: Start a run on new uni-prod commits. Every run pauses before the Docker build.
+
+Conditions:
+  UsePathTriggers: !Equals [!Ref EnablePathTriggers, 'true']
 
 Resources:
   BuildLogs:
@@ -134,6 +142,23 @@ Resources:
     Properties:
       Name: AI4NG-T1Docker-prod
       PipelineType: V2
+      Triggers: !If
+        - UsePathTriggers
+        - - ProviderType: CodeStarSourceConnection
+            GitConfiguration:
+              SourceActionName: AI4NGSource
+              Push:
+                - Branches:
+                    Includes: [uni-prod]
+                  FilePaths:
+                    Includes:
+                      - 'buildspec-container.yml'
+                      - 'src/ContainerCode/Dockerfile'
+                      - 'src/ContainerCode/download_and_run.sh'
+                      - 'src/ContainerCode/ClassifierTraining/Standard-10-20-Cap81.locs'
+                      - 'src/ContainerCode/ClassifierTraining/output/FBCSP_Training'
+                      - 'src/ContainerCode/ClassifierTraining/output/run_FBCSP_Training.sh'
+        - !Ref AWS::NoValue
       ExecutionMode: QUEUED
       RestartExecutionOnUpdate: false
       RoleArn: !GetAtt PipelineRole.Arn
@@ -154,7 +179,7 @@ Resources:
                 ConnectionArn: !Ref ConnectionArn
                 FullRepositoryId: hss70/AI4NG_T1_TA_TM
                 BranchName: uni-prod
-                DetectChanges: !Ref DetectChanges
+                DetectChanges: !If [UsePathTriggers, 'false', !Ref DetectChanges]
                 OutputArtifactFormat: CODE_ZIP
               OutputArtifacts:
                 - Name: SourceArtifact

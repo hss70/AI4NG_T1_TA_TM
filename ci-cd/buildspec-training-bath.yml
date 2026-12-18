@@ -1,0 +1,30 @@
+version: 0.2
+env:
+  shell: bash
+  variables:
+    SAM_CLI_TELEMETRY: '0'
+  exported-variables:
+    - TRAINING_PREVIEW
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+      python: 3.12
+    commands:
+      - python3 -m venv /tmp/bath-sam
+      - /tmp/bath-sam/bin/pip install -q aws-sam-cli==1.175.0
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR"
+        [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$ARTIFACT_BUCKET" == ai4ng-prod-sam-artifacts-748752133403 ]]
+        [[ "$AI4NG_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$AI4NG_SOURCE_SHA" == "$CODEBUILD_RESOLVED_SOURCE_VERSION" ]]
+        [[ "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
+        sam=/tmp/bath-sam/bin/sam
+        "$sam" validate --lint -t infra/trainingPipelineTemplate.yaml
+        "$sam" build -t infra/trainingPipelineTemplate.yaml
+        "$sam" package -t .aws-sam/build/template.yaml --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "AI4NG-T1-Training-prod/ci/$AI4NG_SOURCE_SHA" --output-template-file .aws-sam/packaged.yaml --no-progressbar
+        /tmp/bath-sam/bin/python ci-cd/preview_training.py
+        export TRAINING_PREVIEW="$(cat .aws-sam/preview.txt)"
+        echo "Review result $TRAINING_PREVIEW"
