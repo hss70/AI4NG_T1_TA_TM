@@ -1,6 +1,7 @@
 {
     "Parameters": {
         "Environment": "dev",
+        "MiExecutionProfile": "serial",
         "NotificationEmail": "hss70@bath.ac.uk"
     },
     "Tags": {

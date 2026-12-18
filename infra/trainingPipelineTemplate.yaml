@@ -15,6 +15,30 @@ Parameters:
     AllowedPattern: ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$
     ConstraintDescription: Must be a valid email address
 
+  MiExecutionProfile:
+    Type: String
+    Description: MI classifier Fargate CPU, memory and MATLAB parallel worker profile
+    Default: serial
+    AllowedValues: [serial, parallel-2, parallel-8]
+
+Mappings:
+  MiExecutionProfiles:
+    serial:
+      Cpu: "1024"
+      Memory: "4096"
+      ParallelEnabled: "0"
+      ParallelWorkers: "1"
+    parallel-2:
+      Cpu: "2048"
+      Memory: "8192"
+      ParallelEnabled: "1"
+      ParallelWorkers: "2"
+    parallel-8:
+      Cpu: "16384"
+      Memory: "57344"
+      ParallelEnabled: "1"
+      ParallelWorkers: "8"
+
 Resources:
   # S3 Event Rule to trigger Lambda on new uploads
   S3UploadEventRule:
@@ -1028,6 +1052,10 @@ Resources:
         ProcessingStatusTable: !Ref ProcessingStatusTable
         EEGFargateCluster: !GetAtt EEGFargateCluster.Arn
         EEGFargateTaskDefinition: !Ref EEGFargateTaskDefinition
+        MiTaskCpu: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Cpu]
+        MiTaskMemory: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Memory]
+        MiParallelEnabled: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, ParallelEnabled]
+        MiParallelWorkers: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, ParallelWorkers]
         PrivateSG:
           Fn::ImportValue: NetworkStack-PrivateSG
         PrivateSubnetId1: !Select
