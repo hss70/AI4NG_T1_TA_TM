@@ -85,13 +85,24 @@ function mockS3(zip, options = {}) {
     };
 }
 
-test('legacy MI games and recordings without SessionType follow MI unchanged', () => {
+test('recognised MI games train regardless of online classifier use', () => {
     for (const metadata of [
-        null, {}, { SessionType: 'NeuroGame', RunClassifier: true },
+        { SessionType: 'NeuroGame', RunClassifier: true },
         { SessionType: 'Neuron1', RunClassifier: true },
-        { SessionType: 'MI', TrainClassifier: false }, { RunClassifier: false }
+        { SessionType: 'MI', TrainClassifier: false },
+        { SessionType: ' neurogame ', RunClassifier: false }
     ]) {
         assert.deepEqual(routeSession(metadata, input), { paradigm: 'MI', trainClassifier: true });
+    }
+});
+
+test('missing, invalid and unsupported session types never fall back to MI', () => {
+    for (const metadata of [
+        null, {}, { RunClassifier: false }, { SessionType: '' },
+        { SessionType: '   ' }, { SessionType: null }, { SessionType: 1 },
+        { SessionType: 'UnknownParadigm' }, { SessionType: 'NeuroNF' }
+    ]) {
+        assert.throws(() => routeSession(metadata, input), /Unsupported SessionType/);
     }
 });
 
@@ -107,6 +118,20 @@ test('representative MVEP trains despite RunClassifier false; flag is independen
         paradigm: 'MVEP', trainClassifier: false
     });
     assert.throws(() => routeSession({ ...mvep, TrainClassifier: 'false' }, input), /boolean/);
+});
+
+test('Unity NeuroMVEP and legacy MVEP train identically, including training flags and job IDs', () => {
+    const expected = routeSession(mvep, input);
+    for (const type of ['NeuroMVEP', ' neuromvep ', 'MVEP', 'mvep']) {
+        const metadata = { ...mvep, SessionType: type };
+        assert.deepEqual(routeSession(metadata, input), expected);
+        assert.deepEqual(routeSession({ ...metadata, TrainClassifier: true }, input), expected);
+        assert.deepEqual(routeSession({ ...metadata, TrainClassifier: false }, input), {
+            paradigm: 'MVEP', trainClassifier: false
+        });
+        assert.throws(() => routeSession({ ...metadata, TrainClassifier: 'false' }, input), /boolean/);
+        assert.throws(() => routeSession({ ...metadata, SessionName: 'wrong' }, input), /session name/);
+    }
 });
 
 test('classifier and job IDs are stable across retries and distinct for different uploads', () => {
@@ -136,7 +161,8 @@ test('reject path, session ID and MVEP session-name mismatch', () => {
 
 test('the handler reads metadata through bounded S3 ranges, not the EEG file', async () => {
     const eeg = Buffer.alloc(2 * 1024 * 1024, 42);
-    const zip = syntheticZip([['data.csv', eeg], ['metadata.json', JSON.stringify(mvep)]]);
+    const unityMvep = { ...mvep, SessionType: 'NeuroMVEP' };
+    const zip = syntheticZip([['data.csv', eeg], ['metadata.json', JSON.stringify(unityMvep)]]);
     const client = mockS3(zip);
     assert.deepEqual(await createHandler(client, input.s3Bucket)(input), routeSession(mvep, input));
     const bytesRead = client.requests.filter(r => r.Range)
@@ -147,9 +173,15 @@ test('the handler reads metadata through bounded S3 ranges, not the EEG file', a
     assert.ok(bytesRead < eeg.length / 2);
 });
 
-test('ZIP with no metadata preserves legacy MI behavior', async () => {
-    const client = mockS3(syntheticZip([['data.csv', '1,2,3']]));
-    assert.deepEqual(await createHandler(client, input.s3Bucket)(input), { paradigm: 'MI', trainClassifier: true });
+test('ZIP with missing or unsupported SessionType is rejected rather than training MI', async () => {
+    for (const entries of [
+        [['data.csv', '1,2,3']],
+        [['metadata.json', '{}']],
+        [['metadata.json', JSON.stringify({ SessionType: 'UnknownParadigm' })]]
+    ]) {
+        const client = mockS3(syntheticZip(entries));
+        await assert.rejects(createHandler(client, input.s3Bucket)(input), /Unsupported SessionType/);
+    }
 });
 
 test('reject malformed, duplicate and oversized metadata', async () => {

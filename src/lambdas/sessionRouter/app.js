@@ -182,11 +182,15 @@ function routeSession(metadata, event) {
         return { paradigm: 'NF', trainClassifier: false };
     }
 
-    // Existing MI recordings use game-specific SessionType values, or no
-    // SessionType at all. Preserve all of those paths, regardless of whether
-    // an online classifier was enabled (RunClassifier).
-    if (sessionType !== 'MVEP') {
+    // MI training is explicit; RunClassifier controls online use, not training.
+    if (['NEUROGAME', 'MI', 'NEURON1'].includes(sessionType)) {
         return { paradigm: 'MI', trainClassifier: true };
+    }
+
+    // Never send missing or unrecognised session types to the MI trainer.
+    // Both mVEP upload spellings share the same internal paradigm and job ID.
+    if (!['MVEP', 'NEUROMVEP'].includes(sessionType)) {
+        throw new Error('Unsupported SessionType: expected NeuroGame, MI, Neuron1, NeuroMVEP, MVEP, NF or NeuroFeedback');
     }
 
     if (metadata.TrainClassifier !== undefined && typeof metadata.TrainClassifier !== 'boolean') {
