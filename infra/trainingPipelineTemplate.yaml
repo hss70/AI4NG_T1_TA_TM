@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: AI4NG EEG Processing Pipeline with Manifest-Driven Workflow
+Description: AI4NG EEG training in Bath with AWS Batch on private Fargate
 Transform: AWS::Serverless-2016-10-31
 
 Parameters:
@@ -7,6 +7,18 @@ Parameters:
     Type: String
     Default: dev
     AllowedValues: [dev, staging, prod]
+
+  UploadRuleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, ENABLED]
+    Description: Enable automatic ZIP processing after a synthetic session succeeds.
+
+  ClassifierImageRef:
+    Type: String
+    Default: ":latest"
+    AllowedPattern: '^(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$'
+    Description: ECR tag including the colon or digest including the at sign.
 
   NotificationEmail:
     Type: String
@@ -21,6 +33,7 @@ Resources:
     Type: AWS::Events::Rule
     Properties:
       Name: !Sub ai4ng-${Environment}-eeg-upload-event-rule
+      State: !Ref UploadRuleState
       EventPattern:
         source:
           - aws.s3
@@ -309,7 +322,7 @@ Resources:
   S3EventProcessorLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-s3-event-processor-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-s3-event-processor-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -378,7 +391,7 @@ Resources:
   SessionRouterLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-session-router-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-session-router-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -439,7 +452,7 @@ Resources:
   ManifestProcessorLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-manifest-processor-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-manifest-processor-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -499,7 +512,7 @@ Resources:
   ClassifierProcessorLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-classifier-processor-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-classifier-processor-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -554,7 +567,7 @@ Resources:
   ResultsMetadataLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-results-metadata-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-results-metadata-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -611,7 +624,7 @@ Resources:
   AdminRetriggerLambdaRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-admin-retrigger-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-admin-retrigger-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -685,21 +698,22 @@ Resources:
       AlarmActions:
         - !Ref ProcessingNotificationTopic
 
-  ECSTaskFailureAlarm:
+  TrainingTimeoutAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmName: !Sub ai4ng-${Environment}-ecs-task-failures
-      AlarmDescription: Alert when ECS tasks fail
-      MetricName: TasksStoppedReason
-      Namespace: AWS/ECS
+      AlarmName: !Sub ai4ng-${Environment}-training-timeouts
+      AlarmDescription: Alert if the EEG processing workflow times out
+      MetricName: ExecutionsTimedOut
+      Namespace: AWS/States
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
       Dimensions:
-        - Name: ClusterName
-          Value: !Ref EEGFargateCluster
+        - Name: StateMachineArn
+          Value: !Ref ProcessingStateMachine
       AlarmActions:
         - !Ref ProcessingNotificationTopic
 
@@ -766,13 +780,12 @@ Resources:
               "height": 6,
               "properties": {
                 "metrics": [
-                  [ "AWS/ECS", "CPUUtilization", "ClusterName", "${EEGFargateCluster}" ],
-                  [ ".", "MemoryUtilization", ".", "." ]
+                  [ "AWS/States", "ExecutionTime", "StateMachineArn", "${ProcessingStateMachine}" ]
                 ],
                 "view": "timeSeries",
                 "stacked": false,
                 "region": "${AWS::Region}",
-                "title": "ECS Resource Utilization",
+                "title": "EEG workflow duration (ms)",
                 "period": 300
               }
             },
@@ -802,7 +815,7 @@ Resources:
   EEGTaskExecutionRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-ecs-task-execution-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-ecs-task-execution-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -810,56 +823,59 @@ Resources:
             Principal:
               Service: ecs-tasks.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
       Policies:
-        - PolicyName: S3AccessPolicy
+        - PolicyName: ClassifierPullAndLogs
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action:
-                  - s3:GetObject
-                  - s3:ListBucket
-                Resource:
-                  - Fn::Sub:
-                      - "arn:aws:s3:::${BucketName}"
-                      - BucketName:
-                          Fn::ImportValue:
-                            Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
-                  - Fn::Sub:
-                      - "arn:aws:s3:::${BucketName}/*"
-                      - BucketName:
-                          Fn::ImportValue:
-                            Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
               - Effect: Allow
                 Action:
-                  - s3:PutObject
-                  - s3:PutObjectAcl
-                Resource:
-                  - !GetAtt EEGResultsBucket.Arn
-                  - !Sub "${EEGResultsBucket.Arn}/*"
-        - PolicyName: DynamoDBStatusUpdate
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action:
-                  - dynamodb:UpdateItem
-                  - dynamodb:PutItem
-                  - dynamodb:GetItem
-                Resource: !GetAtt ProcessingStatusTable.Arn
-        - PolicyName: ECRAccess
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action:
-                  - ecr:GetAuthorizationToken
                   - ecr:BatchCheckLayerAvailability
                   - ecr:GetDownloadUrlForLayer
                   - ecr:BatchGetImage
-                Resource: "*"
+                Resource:
+                  Fn::ImportValue:
+                    Fn::Sub: AI4NG-${Environment}-ClassifierECRRepositoryArn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ClassifierLogGroup.Arn
+      Tags:
+        - Key: Project
+          Value: AI4NG
+        - Key: Environment
+          Value: !Ref Environment
+
+  # The MATLAB process gets object access only. Fargate pulls the image separately.
+  EEGBatchJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-batch-job-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SessionFiles
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  Fn::Sub:
+                    - "arn:${AWS::Partition}:s3:::${BucketName}/*.zip"
+                    - BucketName:
+                        Fn::ImportValue:
+                          Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub "${EEGResultsBucket.Arn}/*"
       Tags:
         - Key: Project
           Value: AI4NG
@@ -869,7 +885,7 @@ Resources:
   EEGStepFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub ai4ng-${Environment}-stepfunction-execution-role
+      RoleName: !Sub UOB_Service_ai4ng-${Environment}-stepfunction-execution-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -891,20 +907,32 @@ Resources:
                   - !GetAtt SessionRouterLambda.Arn
                   - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-${Environment}-mvep-training
               - Effect: Allow
-                Action:
-                  - ecs:RunTask
-                  - ecs:StopTask
-                  - ecs:DescribeTasks
+                Action: batch:SubmitJob
+                Resource:
+                  - !Ref EEGJobQueue
+                  - !Ref EEGJobDefinition
+                  - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
+              - Effect: Allow
+                Action: batch:DescribeJobs
                 Resource: "*"
               - Effect: Allow
-                Action: iam:PassRole
-                Resource: !GetAtt EEGTaskExecutionRole.Arn
+                Action: batch:TagResource
+                Resource: !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/AI4NGWorkflow: !Ref AWS::StackName
+              - Effect: Allow
+                Action: batch:TerminateJob
+                Resource: !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/AI4NGWorkflow: !Ref AWS::StackName
               - Effect: Allow
                 Action:
                   - events:PutTargets
                   - events:PutRule
                   - events:DescribeRule
-                Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctions*
+                Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForBatchJobsRule
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
@@ -914,9 +942,7 @@ Resources:
                         Fn::ImportValue:
                           Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
               - Effect: Allow
-                Action:
-                  - s3:HeadObject
-                  - s3:GetObject
+                Action: s3:GetObject
                 Resource: !Sub "${EEGResultsBucket.Arn}/*"
               - Effect: Allow
                 Action: s3:ListBucket
@@ -944,22 +970,36 @@ Resources:
         - Key: Environment
           Value: !Ref Environment
 
-  # --- ECS Resources ---
-  EEGFargateCluster:
-    Type: AWS::ECS::Cluster
+  # Batch manages the ECS cluster using AWSServiceRoleForBatch.
+  EEGComputeEnvironment:
+    Type: AWS::Batch::ComputeEnvironment
     Properties:
-      ClusterName: !Sub ai4ng-${Environment}-eeg-classifier-cluster
-      ClusterSettings:
-        - Name: containerInsights
-          Value: enabled
-      Configuration:
-        ExecuteCommandConfiguration:
-          Logging: DEFAULT
+      Type: MANAGED
+      State: ENABLED
+      ComputeResources:
+        Type: FARGATE
+        MaxvCpus: 1
+        Subnets:
+          Fn::Split:
+            - ","
+            - Fn::ImportValue: NetworkStack-PrivateSubnetIds
+        SecurityGroupIds:
+          - Fn::ImportValue: NetworkStack-PrivateSG
       Tags:
-        - Key: Project
-          Value: AI4NG
-        - Key: Environment
-          Value: !Ref Environment
+        Project: AI4NG
+        Environment: !Ref Environment
+
+  EEGJobQueue:
+    Type: AWS::Batch::JobQueue
+    Properties:
+      Priority: 1
+      State: ENABLED
+      ComputeEnvironmentOrder:
+        - Order: 1
+          ComputeEnvironment: !Ref EEGComputeEnvironment
+      Tags:
+        Project: AI4NG
+        Environment: !Ref Environment
 
   ClassifierLogGroup:
     Type: AWS::Logs::LogGroup
@@ -967,49 +1007,50 @@ Resources:
       LogGroupName: !Sub /ecs/ai4ng-${Environment}-eeg-classifier
       RetentionInDays: 30
 
-  EEGFargateTaskDefinition:
-    Type: AWS::ECS::TaskDefinition
+  EEGJobDefinition:
+    Type: AWS::Batch::JobDefinition
     Properties:
-      Family: !Sub ai4ng-${Environment}-eeg-classifier-task
-      Cpu: "1024"
-      Memory: "4096"
-      NetworkMode: awsvpc
-      RequiresCompatibilities:
-        - FARGATE
-      ExecutionRoleArn: !GetAtt EEGTaskExecutionRole.Arn
-      TaskRoleArn: !GetAtt EEGTaskExecutionRole.Arn
-      ContainerDefinitions:
-        - Name: eeg-classifier
-          Image: !Sub
-            - "${ECRUri}:latest"
-            - ECRUri:
-                Fn::ImportValue:
-                  Fn::Sub: AI4NG-${Environment}-ClassifierECRRepositoryUri
-          Essential: true
-          Environment:
-            - Name: UPLOAD_BUCKET
-              Value:
-                Fn::ImportValue:
-                  Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
-            - Name: RESULTS_BUCKET
-              Value: !Ref EEGResultsBucket
-            - Name: STATUS_TABLE
-              Value: !Ref ProcessingStatusTable
-            - Name: CLASSIFIER_TABLE
-              Value: !Ref EEGClassifierTable
-            - Name: ENVIRONMENT
-              Value: !Ref Environment
-          LogConfiguration:
-            LogDriver: awslogs
-            Options:
-              awslogs-group: !Ref ClassifierLogGroup
-              awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: eeg-classifier
+      Type: container
+      PlatformCapabilities: [FARGATE]
+      RetryStrategy:
+        Attempts: 1
+      ContainerProperties:
+        ExecutionRoleArn: !GetAtt EEGTaskExecutionRole.Arn
+        JobRoleArn: !GetAtt EEGBatchJobRole.Arn
+        ResourceRequirements:
+          - Type: VCPU
+            Value: "1"
+          - Type: MEMORY
+            Value: "4096"
+        NetworkConfiguration:
+          AssignPublicIp: DISABLED
+        Image: !Sub
+          - "${ECRUri}${ClassifierImageRef}"
+          - ECRUri:
+              Fn::ImportValue:
+                Fn::Sub: AI4NG-${Environment}-ClassifierECRRepositoryUri
+        Environment:
+          - Name: UPLOAD_BUCKET
+            Value:
+              Fn::ImportValue:
+                Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
+          - Name: RESULTS_BUCKET
+            Value: !Ref EEGResultsBucket
+          - Name: STATUS_TABLE
+            Value: !Ref ProcessingStatusTable
+          - Name: CLASSIFIER_TABLE
+            Value: !Ref EEGClassifierTable
+          - Name: ENVIRONMENT
+            Value: !Ref Environment
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Ref ClassifierLogGroup
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: eeg-classifier
       Tags:
-        - Key: Project
-          Value: AI4NG
-        - Key: Environment
-          Value: !Ref Environment
+        Project: AI4NG
+        Environment: !Ref Environment
 
   # --- CloudWatch Log Groups for Step Functions ---
   StepFunctionLogGroup:
@@ -1026,20 +1067,9 @@ Resources:
       DefinitionUri: EEGProcessingStateMachine.asl.json
       DefinitionSubstitutions:
         ProcessingStatusTable: !Ref ProcessingStatusTable
-        EEGFargateCluster: !GetAtt EEGFargateCluster.Arn
-        EEGFargateTaskDefinition: !Ref EEGFargateTaskDefinition
-        PrivateSG:
-          Fn::ImportValue: NetworkStack-PrivateSG
-        PrivateSubnetId1: !Select
-          - 0
-          - !Split
-            - ","
-            - Fn::ImportValue: NetworkStack-PrivateSubnetIds
-        PrivateSubnetId2: !Select
-          - 1
-          - !Split
-            - ","
-            - Fn::ImportValue: NetworkStack-PrivateSubnetIds
+        BatchQueue: !Ref EEGJobQueue
+        BatchDefinition: !Ref EEGJobDefinition
+        WorkflowStack: !Ref AWS::StackName
         ManifestProcessorLambdaArn: !GetAtt ManifestProcessorLambda.Arn
         ClassifierProcessorLambdaArn: !GetAtt ClassifierProcessorLambda.Arn
         ResultsMetadataLambdaArn: !GetAtt ResultsMetadataLambda.Arn
@@ -1052,13 +1082,13 @@ Resources:
         ClassifierReadyTopicArn: !Ref ClassifierReadyTopic
       Role: !GetAtt EEGStepFunctionRole.Arn
       Logging:
-        Level: ALL
-        IncludeExecutionData: true
+        Level: ERROR
+        IncludeExecutionData: false
         Destinations:
           - CloudWatchLogsLogGroup:
               LogGroupArn: !GetAtt StepFunctionLogGroup.Arn
       Tracing:
-        Enabled: true
+        Enabled: false
       Tags:
         AI4NG: "true"
         TrainingPipeline: "true"
@@ -1165,24 +1195,18 @@ Outputs:
     Export:
       Name: !Sub AI4NG-${Environment}-ClassifierReadyTopicArn
 
-  # --- ECS Resources ---
-  EEGFargateClusterName:
-    Description: Name of the ECS Fargate cluster
-    Value: !Ref EEGFargateCluster
-    Export:
-      Name: !Sub AI4NG-${Environment}-EEGFargateClusterName
+  # --- Batch resources ---
+  EEGComputeEnvironmentArn:
+    Value: !Ref EEGComputeEnvironment
 
-  EEGFargateClusterArn:
-    Description: ARN of the ECS Fargate cluster
-    Value: !GetAtt EEGFargateCluster.Arn
-    Export:
-      Name: !Sub AI4NG-${Environment}-EEGFargateClusterArn
+  EEGJobQueueArn:
+    Value: !Ref EEGJobQueue
 
-  EEGFargateTaskDefinitionArn:
-    Description: ARN of the ECS task definition
-    Value: !Ref EEGFargateTaskDefinition
-    Export:
-      Name: !Sub AI4NG-${Environment}-EEGFargateTaskDefinitionArn
+  EEGJobDefinitionArn:
+    Value: !Ref EEGJobDefinition
+
+  EEGBatchJobRoleArn:
+    Value: !GetAtt EEGBatchJobRole.Arn
 
   # --- Step Functions ---
   ProcessingStateMachineArn:
@@ -1205,7 +1229,7 @@ Outputs:
       Name: !Sub AI4NG-${Environment}-StepFunctionLogGroupName
 
   ClassifierLogGroupName:
-    Description: Name of the ECS classifier log group
+    Description: Name of the Batch classifier log group
     Value: !Ref ClassifierLogGroup
     Export:
       Name: !Sub AI4NG-${Environment}-ClassifierLogGroupName
@@ -1235,25 +1259,21 @@ Outputs:
     Value: !Sub https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=ai4ng-${Environment}-eeg-processing-pipeline
 
   LogInsightsQuery:
-    Description: CloudWatch Logs Insights query to track sessionId across all services
-    Value: !Sub
-      - |
-        SOURCE '${UploadLogGroup}'
-        SOURCE '/aws/lambda/${S3EventProcessorLambda}'
-        SOURCE '/aws/lambda/${ManifestProcessorLambda}'
-        SOURCE '/aws/lambda/${ClassifierProcessorLambda}'
-        SOURCE '/ecs/ai4ng-${Environment}-eeg-classifier'
-        | fields @timestamp, level, message, sessionId, sessionName, userId, error
-        | filter sessionId = "YOUR_SESSION_ID"
-        | sort @timestamp asc
-      - UploadLogGroup:
-          Fn::ImportValue:
-            Fn::Sub: AI4NG-${Environment}-UploadLambdaLogGroupName
+    Description: CloudWatch Logs Insights query for a session
+    Value: !Sub |
+      SOURCE '/aws/lambda/ai4ng-${Environment}-upload'
+      SOURCE '/aws/lambda/${S3EventProcessorLambda}'
+      SOURCE '/aws/lambda/${ManifestProcessorLambda}'
+      SOURCE '/aws/lambda/${ClassifierProcessorLambda}'
+      SOURCE '/ecs/ai4ng-${Environment}-eeg-classifier'
+      | fields @timestamp, level, message, sessionId, sessionName, userId, error
+      | filter sessionId = "YOUR_SESSION_ID"
+      | sort @timestamp asc
 
   StateMachineConsoleUrl:
     Description: URL to view the Step Function in AWS Console
     Value: !Sub https://${AWS::Region}.console.aws.amazon.com/states/home?region=${AWS::Region}#/statemachines/view/${ProcessingStateMachine}
 
-  ECSClusterConsoleUrl:
-    Description: URL to view the ECS cluster in AWS Console
-    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/ecs/v2/clusters/ai4ng-${Environment}-eeg-classifier-cluster?region=${AWS::Region}
+  BatchConsoleUrl:
+    Description: AWS Batch job queues
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/batch/home?region=${AWS::Region}#queues

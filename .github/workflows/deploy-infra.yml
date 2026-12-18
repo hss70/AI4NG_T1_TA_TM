@@ -6,6 +6,7 @@ concurrency:
 on:
   workflow_dispatch:
   push:
+    branches-ignore: [uni-prod]
     paths:
       - '.github/workflows/deploy-infra.yml'
       - 'infra/**'
@@ -16,6 +17,7 @@ on:
 
 jobs:
   deploy:
+    if: github.ref != 'refs/heads/uni-prod'
     runs-on: ubuntu-latest
     env:
       AWS_REGION: eu-west-2

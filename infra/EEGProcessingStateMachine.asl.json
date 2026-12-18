@@ -494,65 +494,41 @@
                     "Next": "CheckManifestExists"
                 }
             ],
-            "Default": "LaunchECSTask"
+            "Default": "SubmitMITraining"
         },
-        "LaunchECSTask": {
+        "SubmitMITraining": {
             "Type": "Task",
-            "Resource": "arn:aws:states:::ecs:runTask.sync",
+            "Resource": "arn:aws:states:::batch:submitJob.sync",
             "Parameters": {
-                "LaunchType": "FARGATE",
-                "Cluster": "${EEGFargateCluster}",
-                "TaskDefinition": "${EEGFargateTaskDefinition}",
-                "NetworkConfiguration": {
-                    "AwsvpcConfiguration": {
-                        "Subnets": [
-                            "${PrivateSubnetId1}",
-                            "${PrivateSubnetId2}"
-                        ],
-                        "SecurityGroups": [
-                            "${PrivateSG}"
-                        ],
-                        "AssignPublicIp": "DISABLED"
-                    }
+                "JobName.$": "States.Format('ai4ng-mi-{}', States.UUID())",
+                "JobQueue": "${BatchQueue}",
+                "JobDefinition": "${BatchDefinition}",
+                "Tags": {
+                    "AI4NGWorkflow": "${WorkflowStack}"
                 },
-                "Overrides": {
-                    "ContainerOverrides": [
+                "ContainerOverrides": {
+                    "Environment": [
                         {
-                            "Name": "eeg-classifier",
-                            "Environment": [
-                                {
-                                    "Name": "INPUT_FILE",
-                                    "Value.$": "$.sessionInfo.inputFile"
-                                },
-                                {
-                                    "Name": "USER_ID",
-                                    "Value.$": "$.sessionInfo.userId"
-                                },
-                                {
-                                    "Name": "SESSION_NAME",
-                                    "Value.$": "$.sessionInfo.sessionName"
-                                },
-                                {
-                                    "Name": "SESSION_ID",
-                                    "Value.$": "States.JsonToString($.sessionInfo.sessionId)"
-                                }
-                            ]
+                            "Name": "INPUT_FILE",
+                            "Value.$": "$.sessionInfo.inputFile"
+                        },
+                        {
+                            "Name": "USER_ID",
+                            "Value.$": "$.sessionInfo.userId"
+                        },
+                        {
+                            "Name": "SESSION_NAME",
+                            "Value.$": "$.sessionInfo.sessionName"
+                        },
+                        {
+                            "Name": "SESSION_ID",
+                            "Value.$": "$.sessionInfo.sessionId"
                         }
                     ]
                 }
             },
-            "ResultPath": "$.ecsResult",
+            "ResultPath": null,
             "Next": "WaitForManifest",
-            "Retry": [
-                {
-                    "ErrorEquals": [
-                        "States.ALL"
-                    ],
-                    "IntervalSeconds": 30,
-                    "MaxAttempts": 1,
-                    "BackoffRate": 2
-                }
-            ],
             "Catch": [
                 {
                     "ErrorEquals": [
