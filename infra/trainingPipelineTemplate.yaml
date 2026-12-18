@@ -940,7 +940,10 @@ Resources:
                 Resource: "*"
               - Effect: Allow
                 Action: batch:TagResource
-                Resource: !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
+                Resource:
+                  - !Ref EEGJobQueue
+                  - !Ref EEGJobDefinition
+                  - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
                 Condition:
                   StringEquals:
                     aws:RequestTag/AI4NGWorkflow: !Ref AWS::StackName
