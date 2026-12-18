@@ -7,6 +7,8 @@ const dynamodb = new DynamoDBClient();
 exports.handler = async (event) => {
     try {
         const { skipECS = false, userId = null } = event;
+        const uploadBucket = process.env.UPLOAD_BUCKET;
+        if (!uploadBucket) throw new Error('UPLOAD_BUCKET is not configured');
         
         // Get all sessions from processing status table
         const scanParams = {
@@ -25,15 +27,20 @@ exports.handler = async (event) => {
             if (!item.uploadPath) continue;
             
             try {
+                // skipECS is an MI-only replay option, not an MVEP training shortcut.
+                // Legacy sessions had no paradigm field.
+                const paradigm = item.paradigm?.S || 'MI';
+                const effectiveSkipECS = skipECS === true && paradigm === 'MI';
                 const input = {
                     detail: {
-                        bucket: { name: 'ai4ngstore-dev' }, // hardcode bucket name
+                        bucket: { name: uploadBucket },
+                        paradigm,
                         object: { 
                             key: item.uploadPath.S
                         },
                         sessionId: item.sessionId.N
                     },
-                    skipECS
+                    skipECS: effectiveSkipECS
                 };
                 
                 const response = await stepFunctions.send(new StartExecutionCommand({
@@ -46,6 +53,7 @@ exports.handler = async (event) => {
                     sessionName: item.sessionName.S,
                     uploadPath: item.uploadPath.S,
                     status: 'RETRIGGERED',
+                    skipECS: effectiveSkipECS,
                     executionArn: response.executionArn
                 });
             } catch (error) {

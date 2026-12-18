@@ -255,6 +255,12 @@ Resources:
       LogGroupName: !Sub /aws/lambda/ai4ng-${Environment}-s3-event-processor
       RetentionInDays: 14
 
+  SessionRouterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/ai4ng-${Environment}-session-router
+      RetentionInDays: 14
+
   ManifestProcessorLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -347,6 +353,60 @@ Resources:
           Value: AI4NG
         - Key: Environment
           Value: !Ref Environment
+  SessionRouterLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ai4ng-${Environment}-session-router
+      Role: !GetAtt SessionRouterLambdaRole.Arn
+      Handler: app.handler
+      Runtime: nodejs22.x
+      CodeUri: ../src/lambdas/sessionRouter/
+      Timeout: 45
+      MemorySize: 256
+      Environment:
+        Variables:
+          UPLOAD_BUCKET:
+            Fn::ImportValue:
+              Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref SessionRouterLogGroup
+      Tags:
+        Project: AI4NG
+        Environment: !Ref Environment
+
+  SessionRouterLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ai4ng-${Environment}-session-router-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: !Sub ai4ng-${Environment}-session-router-inline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  Fn::Sub:
+                    - arn:${AWS::Partition}:s3:::${BucketName}/*.zip
+                    - BucketName:
+                        Fn::ImportValue:
+                          Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
+      Tags:
+        - Key: Project
+          Value: AI4NG
+        - Key: Environment
+          Value: !Ref Environment
+
   S3EventLambdaPermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -539,6 +599,9 @@ Resources:
         Variables:
           STATUS_TABLE: !Ref ProcessingStatusTable
           STATE_MACHINE_ARN: !Ref ProcessingStateMachine
+          UPLOAD_BUCKET:
+            Fn::ImportValue:
+              Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
       LoggingConfig:
         LogFormat: JSON
         LogGroup: !Ref AdminRetriggerLogGroup
@@ -825,6 +888,8 @@ Resources:
                   - !GetAtt ClassifierProcessorLambda.Arn
                   - !GetAtt ResultsMetadataLambda.Arn
                   - !GetAtt ManifestProcessorLambda.Arn
+                  - !GetAtt SessionRouterLambda.Arn
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-${Environment}-mvep-training
               - Effect: Allow
                 Action:
                   - ecs:RunTask
@@ -978,6 +1043,11 @@ Resources:
         ManifestProcessorLambdaArn: !GetAtt ManifestProcessorLambda.Arn
         ClassifierProcessorLambdaArn: !GetAtt ClassifierProcessorLambda.Arn
         ResultsMetadataLambdaArn: !GetAtt ResultsMetadataLambda.Arn
+        SessionRouterLambdaArn: !GetAtt SessionRouterLambda.Arn
+        MvepTrainingLambdaArn: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-${Environment}-mvep-training
+        UploadBucket:
+          Fn::ImportValue:
+            Fn::Sub: AI4NG-${Environment}-EEGUploadBucketName
         ResultsBucket: !Ref EEGResultsBucket
         ClassifierReadyTopicArn: !Ref ClassifierReadyTopic
       Role: !GetAtt EEGStepFunctionRole.Arn

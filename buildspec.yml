@@ -25,6 +25,9 @@ phases:
   build:
     commands:
       - echo "Build phase started on `date`"
+      - echo "Testing session routing..."
+      - npm --prefix src/lambdas/sessionRouter install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - npm --prefix src/lambdas/sessionRouter test
       - echo "Validating SAM template..."
       - sam validate --template-file infra/trainingPipelineTemplate.yaml
       - echo "Building SAM application..."

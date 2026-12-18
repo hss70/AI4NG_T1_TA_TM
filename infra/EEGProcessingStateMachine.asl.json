@@ -51,7 +51,431 @@
                 }
             },
             "ResultPath": "$.dynamoResult",
-            "Next": "CheckSkipECS"
+            "Next": "CheckLegacyReplay"
+        },
+        "CheckLegacyReplay": {
+            "Type": "Choice",
+            "Comment": "Existing skipECS is reserved for MI manifest replays; those may not have a source ZIP available.",
+            "Choices": [
+                {
+                    "And": [
+                        {
+                            "Variable": "$.skipECS",
+                            "IsPresent": true
+                        },
+                        {
+                            "Variable": "$.skipECS",
+                            "BooleanEquals": true
+                        },
+                        {
+                            "Or": [
+                                {
+                                    "Not": {
+                                        "Variable": "$.detail.paradigm",
+                                        "IsPresent": true
+                                    }
+                                },
+                                {
+                                    "And": [
+                                        {
+                                            "Variable": "$.detail.paradigm",
+                                            "IsPresent": true
+                                        },
+                                        {
+                                            "Variable": "$.detail.paradigm",
+                                            "StringEquals": "MI"
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "Next": "CheckSkipECS"
+                }
+            ],
+            "Default": "ReadSessionMetadata"
+        },
+        "ReadSessionMetadata": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Parameters": {
+                "FunctionName": "${SessionRouterLambdaArn}",
+                "Payload": {
+                    "s3Bucket": "${UploadBucket}",
+                    "s3Key.$": "$.sessionInfo.inputFile",
+                    "userId.$": "$.sessionInfo.userId",
+                    "sessionName.$": "$.sessionInfo.sessionName",
+                    "sessionId.$": "$.sessionInfo.sessionId"
+                }
+            },
+            "ResultSelector": {
+                "payload.$": "$.Payload"
+            },
+            "ResultPath": "$.route",
+            "TimeoutSeconds": 50,
+            "Next": "ChooseParadigm",
+            "Retry": [
+                {
+                    "ErrorEquals": [
+                        "Lambda.ServiceException",
+                        "Lambda.AWSLambdaException",
+                        "Lambda.SdkClientException",
+                        "Lambda.TooManyRequestsException"
+                    ],
+                    "IntervalSeconds": 2,
+                    "MaxAttempts": 3,
+                    "BackoffRate": 2
+                }
+            ],
+            "Catch": [
+                {
+                    "ErrorEquals": [
+                        "States.ALL"
+                    ],
+                    "ResultPath": "$.error",
+                    "Next": "RecordFailure"
+                }
+            ]
+        },
+        "ChooseParadigm": {
+            "Type": "Choice",
+            "Choices": [
+                {
+                    "And": [
+                        {
+                            "Variable": "$.route.payload.paradigm",
+                            "IsPresent": true
+                        },
+                        {
+                            "Variable": "$.route.payload.paradigm",
+                            "StringEquals": "MVEP"
+                        },
+                        {
+                            "Variable": "$.route.payload.trainClassifier",
+                            "IsPresent": true
+                        },
+                        {
+                            "Variable": "$.route.payload.trainClassifier",
+                            "BooleanEquals": true
+                        }
+                    ],
+                    "Next": "RecordMvepProcessing"
+                },
+                {
+                    "Or": [
+                        {
+                            "And": [
+                                {
+                                    "Variable": "$.route.payload.paradigm",
+                                    "IsPresent": true
+                                },
+                                {
+                                    "Variable": "$.route.payload.paradigm",
+                                    "StringEquals": "NF"
+                                }
+                            ]
+                        },
+                        {
+                            "And": [
+                                {
+                                    "Variable": "$.route.payload.paradigm",
+                                    "IsPresent": true
+                                },
+                                {
+                                    "Variable": "$.route.payload.paradigm",
+                                    "StringEquals": "MVEP"
+                                },
+                                {
+                                    "Variable": "$.route.payload.trainClassifier",
+                                    "IsPresent": true
+                                },
+                                {
+                                    "Variable": "$.route.payload.trainClassifier",
+                                    "BooleanEquals": false
+                                }
+                            ]
+                        }
+                    ],
+                    "Next": "RecordNonTrainingSuccess"
+                },
+                {
+                    "And": [
+                        {
+                            "Variable": "$.route.payload.paradigm",
+                            "IsPresent": true
+                        },
+                        {
+                            "Variable": "$.route.payload.paradigm",
+                            "StringEquals": "MI"
+                        }
+                    ],
+                    "Next": "CheckSkipECS"
+                }
+            ],
+            "Default": "InvalidRoutingResult"
+        },
+        "InvalidRoutingResult": {
+            "Type": "Pass",
+            "Result": {
+                "Error": "InvalidRoutingResult",
+                "Cause": "Session router returned an unsupported routing result."
+            },
+            "ResultPath": "$.error",
+            "Next": "RecordFailure"
+        },
+        "RecordMvepProcessing": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::dynamodb:updateItem",
+            "Parameters": {
+                "TableName": "${ProcessingStatusTable}",
+                "Key": {
+                    "sessionId": {
+                        "N.$": "$.sessionInfo.sessionId"
+                    }
+                },
+                "UpdateExpression": "SET #p = :paradigm, #c = :classifierId, #j = :job, #cs = :classifierStatus",
+                "ExpressionAttributeNames": {
+                    "#p": "paradigm",
+                    "#c": "classifierId",
+                    "#j": "trainingJobId",
+                    "#cs": "classifierStatus"
+                },
+                "ExpressionAttributeValues": {
+                    ":paradigm": {
+                        "S": "MVEP"
+                    },
+                    ":classifierId": {
+                        "N.$": "$.route.payload.classifierId"
+                    },
+                    ":job": {
+                        "S.$": "$.route.payload.trainingJobId"
+                    },
+                    ":classifierStatus": {
+                        "S": "TRAINING"
+                    }
+                }
+            },
+            "ResultPath": null,
+            "Next": "TrainMvepClassifier",
+            "Catch": [
+                {
+                    "ErrorEquals": [
+                        "States.ALL"
+                    ],
+                    "ResultPath": "$.error",
+                    "Next": "RecordFailure"
+                }
+            ],
+            "Retry": [
+                {
+                    "ErrorEquals": [
+                        "DynamoDB.ProvisionedThroughputExceededException",
+                        "DynamoDB.ThrottlingException",
+                        "DynamoDB.RequestLimitExceeded",
+                        "DynamoDB.InternalServerError"
+                    ],
+                    "IntervalSeconds": 2,
+                    "MaxAttempts": 3,
+                    "BackoffRate": 2
+                }
+            ]
+        },
+        "TrainMvepClassifier": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Parameters": {
+                "FunctionName": "${MvepTrainingLambdaArn}",
+                "Payload": {
+                    "s3Bucket": "${UploadBucket}",
+                    "s3Key.$": "$.sessionInfo.inputFile",
+                    "persistClassifier": true,
+                    "classifierId.$": "$.route.payload.classifierId",
+                    "trainingJobId.$": "$.route.payload.trainingJobId",
+                    "sessionId.$": "$.sessionInfo.sessionId",
+                    "userId.$": "$.sessionInfo.userId",
+                    "sessionName.$": "$.sessionInfo.sessionName"
+                }
+            },
+            "Comment": "The trainer persists parameters and both artifacts before returning; no FBCSP manifest or legacy classifier-ready notification.",
+            "ResultPath": null,
+            "TimeoutSeconds": 75,
+            "Next": "RecordMvepSuccess",
+            "Retry": [
+                {
+                    "ErrorEquals": [
+                        "Lambda.ServiceException",
+                        "Lambda.AWSLambdaException",
+                        "Lambda.SdkClientException",
+                        "Lambda.TooManyRequestsException"
+                    ],
+                    "IntervalSeconds": 2,
+                    "MaxAttempts": 3,
+                    "BackoffRate": 2
+                }
+            ],
+            "Catch": [
+                {
+                    "ErrorEquals": [
+                        "States.ALL"
+                    ],
+                    "ResultPath": "$.error",
+                    "Next": "RecordMvepFailure"
+                }
+            ]
+        },
+        "RecordMvepSuccess": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::dynamodb:updateItem",
+            "Parameters": {
+                "TableName": "${ProcessingStatusTable}",
+                "Key": {
+                    "sessionId": {
+                        "N.$": "$.sessionInfo.sessionId"
+                    }
+                },
+                "UpdateExpression": "SET #s = :status, #e = :endTime, #et = :entityType, #cs = :classifierStatus",
+                "ExpressionAttributeNames": {
+                    "#s": "status",
+                    "#e": "endTime",
+                    "#et": "entityType",
+                    "#cs": "classifierStatus"
+                },
+                "ExpressionAttributeValues": {
+                    ":status": {
+                        "S": "SUCCESS"
+                    },
+                    ":endTime": {
+                        "S.$": "$$.State.EnteredTime"
+                    },
+                    ":entityType": {
+                        "S": "SESSION_STATUS"
+                    },
+                    ":classifierStatus": {
+                        "S": "READY"
+                    }
+                }
+            },
+            "End": true,
+            "ResultPath": null,
+            "Retry": [
+                {
+                    "ErrorEquals": [
+                        "DynamoDB.ProvisionedThroughputExceededException",
+                        "DynamoDB.ThrottlingException",
+                        "DynamoDB.RequestLimitExceeded",
+                        "DynamoDB.InternalServerError"
+                    ],
+                    "IntervalSeconds": 2,
+                    "MaxAttempts": 3,
+                    "BackoffRate": 2
+                }
+            ]
+        },
+        "RecordMvepFailure": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::dynamodb:updateItem",
+            "Parameters": {
+                "TableName": "${ProcessingStatusTable}",
+                "Key": {
+                    "sessionId": {
+                        "N.$": "$.sessionInfo.sessionId"
+                    }
+                },
+                "UpdateExpression": "SET #s = :status, #e = :error, #t = :time, #et = :entityType, #cs = :classifierStatus",
+                "ExpressionAttributeNames": {
+                    "#s": "status",
+                    "#e": "error",
+                    "#t": "endTime",
+                    "#et": "entityType",
+                    "#cs": "classifierStatus"
+                },
+                "ExpressionAttributeValues": {
+                    ":status": {
+                        "S": "FAILED"
+                    },
+                    ":error": {
+                        "S.$": "States.JsonToString($.error)"
+                    },
+                    ":time": {
+                        "S.$": "$$.State.EnteredTime"
+                    },
+                    ":entityType": {
+                        "S": "SESSION_STATUS"
+                    },
+                    ":classifierStatus": {
+                        "S": "FAILED"
+                    }
+                }
+            },
+            "Next": "FailExecution",
+            "ResultPath": null,
+            "Retry": [
+                {
+                    "ErrorEquals": [
+                        "DynamoDB.ProvisionedThroughputExceededException",
+                        "DynamoDB.ThrottlingException",
+                        "DynamoDB.RequestLimitExceeded",
+                        "DynamoDB.InternalServerError"
+                    ],
+                    "IntervalSeconds": 2,
+                    "MaxAttempts": 3,
+                    "BackoffRate": 2
+                }
+            ]
+        },
+        "RecordNonTrainingSuccess": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::dynamodb:updateItem",
+            "Parameters": {
+                "TableName": "${ProcessingStatusTable}",
+                "Key": {
+                    "sessionId": {
+                        "N.$": "$.sessionInfo.sessionId"
+                    }
+                },
+                "UpdateExpression": "SET #s = :status, #e = :endTime, #et = :entityType, #p = :paradigm, #cs = :classifierStatus REMOVE #c, #j",
+                "ExpressionAttributeNames": {
+                    "#s": "status",
+                    "#e": "endTime",
+                    "#et": "entityType",
+                    "#p": "paradigm",
+                    "#cs": "classifierStatus",
+                    "#c": "classifierId",
+                    "#j": "trainingJobId"
+                },
+                "ExpressionAttributeValues": {
+                    ":status": {
+                        "S": "SUCCESS"
+                    },
+                    ":endTime": {
+                        "S.$": "$$.State.EnteredTime"
+                    },
+                    ":entityType": {
+                        "S": "SESSION_STATUS"
+                    },
+                    ":paradigm": {
+                        "S.$": "$.route.payload.paradigm"
+                    },
+                    ":classifierStatus": {
+                        "S": "NOT_REQUIRED"
+                    }
+                }
+            },
+            "End": true,
+            "ResultPath": null,
+            "Retry": [
+                {
+                    "ErrorEquals": [
+                        "DynamoDB.ProvisionedThroughputExceededException",
+                        "DynamoDB.ThrottlingException",
+                        "DynamoDB.RequestLimitExceeded",
+                        "DynamoDB.InternalServerError"
+                    ],
+                    "IntervalSeconds": 2,
+                    "MaxAttempts": 3,
+                    "BackoffRate": 2
+                }
+            ]
         },
         "CheckSkipECS": {
             "Type": "Choice",
