@@ -130,7 +130,7 @@ test('Unity NeuroMVEP and legacy MVEP train identically, including training flag
             paradigm: 'MVEP', trainClassifier: false
         });
         assert.throws(() => routeSession({ ...metadata, TrainClassifier: 'false' }, input), /boolean/);
-        assert.throws(() => routeSession({ ...metadata, SessionName: 'wrong' }, input), /session name/);
+        assert.deepEqual(routeSession({ ...metadata, SessionName: 'LocalRecording' }, input), expected);
     }
 });
 
@@ -153,10 +153,32 @@ test('NF never trains a classifier', () => {
     }
 });
 
-test('reject path, session ID and MVEP session-name mismatch', () => {
+test('reject upload-path identity mismatches and invalid session IDs', () => {
     assert.throws(() => routeSession(mvep, { ...input, s3Key: 'other/MVEPTestSession/test.zip' }), /path/);
+    assert.throws(() => routeSession(mvep, { ...input, s3Key: 'test-user/OtherSession/test.zip' }), /path/);
+    assert.throws(() => routeSession(mvep, { ...input, s3Key: 'test-user/MVEPTestSession/data.csv' }), /path/);
     assert.throws(() => routeSession(mvep, { ...input, sessionId: 'NaN' }), /session ID/);
-    assert.throws(() => routeSession({ ...mvep, SessionName: 'wrong' }, input), /session name/);
+});
+
+test('metadata SessionName is optional and does not affect the upload identity', async () => {
+    const upload = { ...input, sessionName: 'CloudTrainingTask', s3Key: 'test-user/CloudTrainingTask/sessionName.zip' };
+    const expected = routeSession(mvep, upload);
+    const { SessionName, ...noSessionName } = mvep;
+    for (const metadata of [
+        noSessionName,
+        { ...mvep, SessionName: 'OriginalLocalRecording' },
+        { ...mvep, SessionName: '' },
+        { ...mvep, SessionName: null }
+    ]) {
+        for (const type of ['MVEP', 'NeuroMVEP']) {
+            const recording = { ...metadata, SessionType: type };
+            assert.deepEqual(routeSession(recording, upload), expected);
+            const client = mockS3(syntheticZip([['data.csv', '1,2,3'], ['metadata.json', JSON.stringify(recording)]]));
+            assert.deepEqual(await createHandler(client, upload.s3Bucket)(upload), expected);
+        }
+    }
+    assert.notEqual(expected.classifierId, routeSession(mvep, input).classifierId);
+    assert.notEqual(expected.trainingJobId, routeSession(mvep, input).trainingJobId);
 });
 
 test('the handler reads metadata through bounded S3 ranges, not the EEG file', async () => {

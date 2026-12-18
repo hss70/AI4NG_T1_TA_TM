@@ -199,9 +199,8 @@ function routeSession(metadata, event) {
     if (metadata.TrainClassifier === false) {
         return { paradigm: 'MVEP', trainClassifier: false };
     }
-    if (metadata.SessionName !== input.sessionName) {
-        throw new Error('MVEP session name does not match the upload path');
-    }
+    // The validated upload path and session ID identify the cloud session.
+    // Recording metadata may retain a different local session name.
 
     // The same logical upload always receives the same numeric classifier ID
     // and full training job ID. The trainer guards against hash collisions
