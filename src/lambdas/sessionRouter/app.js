@@ -182,11 +182,15 @@ function routeSession(metadata, event) {
         return { paradigm: 'NF', trainClassifier: false };
     }
 
-    // Existing MI recordings use game-specific SessionType values, or no
-    // SessionType at all. Preserve all of those paths, regardless of whether
-    // an online classifier was enabled (RunClassifier).
-    if (sessionType !== 'MVEP') {
+    // MI training is explicit; RunClassifier controls online use, not training.
+    if (['NEUROGAME', 'MI', 'NEURON1'].includes(sessionType)) {
         return { paradigm: 'MI', trainClassifier: true };
+    }
+
+    // Never send missing or unrecognised session types to the MI trainer.
+    // Both mVEP upload spellings share the same internal paradigm and job ID.
+    if (!['MVEP', 'NEUROMVEP'].includes(sessionType)) {
+        throw new Error('Unsupported SessionType: expected NeuroGame, MI, Neuron1, NeuroMVEP, MVEP, NF or NeuroFeedback');
     }
 
     if (metadata.TrainClassifier !== undefined && typeof metadata.TrainClassifier !== 'boolean') {
@@ -195,9 +199,8 @@ function routeSession(metadata, event) {
     if (metadata.TrainClassifier === false) {
         return { paradigm: 'MVEP', trainClassifier: false };
     }
-    if (metadata.SessionName !== input.sessionName) {
-        throw new Error('MVEP session name does not match the upload path');
-    }
+    // The validated upload path and session ID identify the cloud session.
+    // Recording metadata may retain a different local session name.
 
     // The same logical upload always receives the same numeric classifier ID
     // and full training job ID. The trainer guards against hash collisions
