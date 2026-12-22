@@ -64,8 +64,11 @@ def stack(name):
 
 def deploy(name, path, *params):
     require(name in (CI, APP, FOUNDATION), "Unexpected stack")
+    # The packaged SAM template can exceed CloudFormation's inline 51,200 byte limit.
+    # The CI stack creates the dedicated dev bucket before the application is deployed.
+    via_s3 = ["--s3-bucket", BUCKET, "--s3-prefix", "bootstrap/templates"] if name == APP else []
     run("aws", "cloudformation", "deploy", "--stack-name", name, "--template-file", path,
-        "--capabilities", "CAPABILITY_NAMED_IAM", "--parameter-overrides", *params,
+        *via_s3, "--capabilities", "CAPABILITY_NAMED_IAM", "--parameter-overrides", *params,
         "--tags", "T1DevSetup=v1", "Environment=dev", "Project=AI4NG",
         "--no-fail-on-empty-changeset", *PROFILE)
 

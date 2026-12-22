@@ -67,6 +67,15 @@ class DevTests(unittest.TestCase):
             self.assertEqual([c.args for c in run.call_args_list[-4:]],
                              [(name, "--version") for name in ("aws", "sam", "node", "npm")])
 
+    def test_bootstrap_runtime_template_uploaded_to_dev_bucket(self):
+        with patch.object(setup, "run") as run:
+            setup.deploy(setup.APP, ".aws-sam/dev.yaml", "Environment=dev")
+            args = run.call_args.args
+            self.assertEqual(args[args.index("--s3-bucket")+1], setup.BUCKET)
+            self.assertEqual(args[args.index("--s3-prefix")+1], "bootstrap/templates")
+            setup.deploy(setup.CI, "ci-cd/dev-bath.yaml", "EnablePipeline=false")
+            self.assertNotIn("--s3-bucket", run.call_args.args)
+
     def test_bootstrap_order(self):
         with patch.object(setup, 'aws', side_effect=[{"Account": setup.ACCOUNT}, {"Exports": []}]), \
              patch.object(setup, 'connection', return_value='ConnectionArn=example'), \
