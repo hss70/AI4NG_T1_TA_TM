@@ -42,12 +42,37 @@ class DevTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 setup.prerequisites({**net, k: "ai4ng-prod"})
 
+    def test_resolve_windows_launcher(self):
+        launcher = r"C:\Program Files\Amazon\AWS SAM CLI\bin\sam.cmd"
+        with patch.object(setup.shutil, "which", return_value=launcher), \
+             patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 [launcher, "--version"], 0, stdout="SAM CLI version", stderr="")) as launch:
+            self.assertEqual(setup.run("sam", "--version", output=True), "SAM CLI version")
+            self.assertEqual(launch.call_args.args[0], [launcher, "--version"])
+
+    def test_missing_launcher(self):
+        with patch.object(setup.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(SystemExit, "Cannot find sam on PATH"):
+                setup.run("sam", "--version")
+
+    def test_read_only_preflight_checks_tools(self):
+        with patch.object(setup, 'aws', side_effect=[{"Account": setup.ACCOUNT}, {"Exports": []}]), \
+             patch.object(setup, 'connection', return_value='ConnectionArn=example'), \
+             patch.object(setup, 'prerequisites', return_value=(True, True)), \
+             patch.object(setup, 'stack', return_value=None), patch.object(setup, 'deploy') as create, \
+             patch.object(setup, 'run', side_effect=['uni-dev', '', sha, sha]+[None]*4) as run, \
+             patch('sys.argv', ['setup_bath_dev.py']):
+            setup.main()
+            create.assert_not_called()
+            self.assertEqual([c.args for c in run.call_args_list[-4:]],
+                             [(name, "--version") for name in ("aws", "sam", "node", "npm")])
+
     def test_bootstrap_order(self):
         with patch.object(setup, 'aws', side_effect=[{"Account": setup.ACCOUNT}, {"Exports": []}]), \
              patch.object(setup, 'connection', return_value='ConnectionArn=example'), \
              patch.object(setup, 'prerequisites', return_value=(True,True)), \
              patch.object(setup, 'stack', return_value=None), patch.object(setup,'deploy') as create, \
-             patch.object(setup,'run',side_effect=['uni-dev','',sha,sha]+[None]*6), \
+             patch.object(setup,'run',side_effect=['uni-dev','',sha,sha]+[None]*7), \
              patch('sys.argv', ['setup_bath_dev.py','--apply']):
             setup.main()
             self.assertEqual([c.args[0] for c in create.call_args_list],

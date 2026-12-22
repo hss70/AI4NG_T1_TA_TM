@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -23,8 +24,20 @@ def require(test, message):
         sys.exit(message)
 
 
+def execute(*cmd, capture_output=False):
+    # Windows CreateProcess does not search PATHEXT for .cmd/.bat launchers.
+    # Resolve the installed executable (SAM and npm may be command scripts).
+    executable = shutil.which(cmd[0])
+    require(executable, f"Cannot find {cmd[0]} on PATH. Check the installation in this terminal.")
+    try:
+        return subprocess.run([executable, *cmd[1:]], cwd=ROOT, text=True,
+                              capture_output=capture_output)
+    except OSError as exc:
+        sys.exit(f"Cannot launch {cmd[0]} at {executable}: {exc}")
+
+
 def run(*cmd, output=False):
-    r = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=output)
+    r = execute(*cmd, capture_output=output)
     if r.returncode:
         sys.exit(r.stderr if output else f"{cmd[0]} failed")
     return r.stdout.strip() if output else None
@@ -35,8 +48,8 @@ def aws(*args):
 
 
 def stack(name):
-    r = subprocess.run(["aws", "cloudformation", "describe-stacks", "--stack-name", name,
-                        *PROFILE, "--output", "json"], capture_output=True, text=True)
+    r = execute("aws", "cloudformation", "describe-stacks", "--stack-name", name,
+                *PROFILE, "--output", "json", capture_output=True)
     if r.returncode:
         if "ValidationError" in r.stderr and "does not exist" in r.stderr:
             return None
@@ -104,15 +117,15 @@ def main():
         require(stack(FOUNDATION) is None, "Review missing dev exports from the existing foundation")
     print(f"Bath {REGION}. Create ECR={repo}, upload bucket={upload}, runtime={app is None}, CI={ci is None}.")
     print("Existing CI stacks are updated. Automatic uni-dev builds will be enabled.")
-    if not args.apply:
-        print("Read-only preflight completed. Use --apply to provision.")
-        return
     require(run("git", "branch", "--show-current", output=True) == "uni-dev", "Use uni-dev")
     require(not run("git", "status", "--porcelain", output=True), "Use a clean checkout")
     remote = run("git", "ls-remote", "origin", "refs/heads/uni-dev", output=True)
     require(remote and remote.split()[0] == run("git", "rev-parse", "HEAD", output=True), "Sync with remote uni-dev")
-    for cmd in ("aws", "sam", "node"):
+    for cmd in ("aws", "sam", "node", "npm"):
         run(cmd, "--version")
+    if not args.apply:
+        print("Read-only preflight completed. Use --apply to provision.")
+        return
     template = "infra/trainingPipelineTemplate.yaml"
     run("sam", "validate", "--lint", "-t", template, "--region", REGION, "--profile", "bath")
     if app is None:
