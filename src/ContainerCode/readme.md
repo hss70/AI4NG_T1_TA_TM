@@ -107,7 +107,7 @@ docker tag eeg-classifier:latest <account-id>.dkr.ecr.eu-west-2.amazonaws.com/ee
 docker push <account-id>.dkr.ecr.eu-west-2.amazonaws.com/eeg-classifier:latest
 ```
 
-**Note:** The GitHub Actions workflow will automatically handle ECR deployment when you push changes to the `src/ContainerCode/` directory.
+**Note:** Deployment is managed through the environment's AWS CodePipeline. Verify the pipeline source branch and image digest before updating the processing state machine. The consolidation branch has no legacy GitHub Actions deployment workflows.
 
 ---
 
@@ -116,7 +116,7 @@ docker push <account-id>.dkr.ecr.eu-west-2.amazonaws.com/eeg-classifier:latest
 1. **Make MATLAB changes** in `ClassifierTraining/Code/`
 2. **Compile on Linux** using `./compile_matlab.sh`
 3. **Test Docker build** locally
-4. **Commit and push** - GitHub Actions will deploy automatically
+4. **Commit and push** to a review branch, then deploy via the approved CodePipeline
 
 ---
 
@@ -135,3 +135,42 @@ docker push <account-id>.dkr.ecr.eu-west-2.amazonaws.com/eeg-classifier:latest
 - Check environment variables are set correctly
 - Verify S3 bucket permissions
 - Check CloudWatch logs for detailed error messages
+
+## MI execution profiles
+
+The MI-only Fargate task overrides are controlled by the CloudFormation
+parameter `MiExecutionProfile` in `infra/trainingPipelineTemplate.yaml`.
+
+| Profile | CPU units | Memory (MiB) | PARALLEL_ENABLED | PARALLEL_WORKERS |
+| --- | ---: | ---: | ---: | ---: |
+| serial (default) | 1024 | 4096 | 0 | 1 |
+| parallel-2 | 2048 | 8192 | 1 | 2 |
+| parallel-8 | 16384 | 57344 | 1 | 8 |
+
+The deployment environment can select a profile using its CloudFormation
+parameter overrides. Session metadata cannot override parallel settings.
+The defaults for direct container invocations are serial (0, 1); to test
+parallel training set `PARALLEL_ENABLED=1` and `PARALLEL_WORKERS=2`.
+Only core MATLAB training is parallelised; the permutation loop remains
+disabled.
+
+The executable at `ClassifierTraining/output/FBCSP_Training` is restored
+from the historical `newParallelTest` commit
+`c944f48e4dad7a245fb8b9665798711220b1dc44` (blob
+`63c46db3ca32434e270876c3f3a37596b62a2f82`), also used by the MVEP branch
+of T1. It was not recompiled during consolidation. Build and validate the
+image before activating a parallel profile. Compare serial and parallel
+training outputs on identical MI input (including classifier parameters
+and metrics) and measure duration and actual pool size in Fargate logs.
+
+The following test runs the entrypoint using local mocks, without AWS,
+MATLAB or Docker:
+
+```bash
+bash src/ContainerCode/test_parallel_config.sh
+```
+
+Historical local benchmarking (three runs per configuration) is retained
+on `newParallelTest`. Two workers averaged approximately 508 seconds
+versus 843 seconds serial; the 8-worker Fargate configuration still
+requires its own benchmark. Do not treat local timings as AWS measurements.

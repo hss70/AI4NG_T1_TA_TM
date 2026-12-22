@@ -15,6 +15,30 @@ Parameters:
     AllowedPattern: ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$
     ConstraintDescription: Must be a valid email address
 
+  MiExecutionProfile:
+    Type: String
+    Description: MI classifier Fargate CPU, memory and MATLAB parallel worker profile
+    Default: serial
+    AllowedValues: [serial, parallel-2, parallel-8]
+
+Mappings:
+  MiExecutionProfiles:
+    serial:
+      Cpu: "1024"
+      Memory: "4096"
+      ParallelEnabled: "0"
+      ParallelWorkers: "1"
+    parallel-2:
+      Cpu: "2048"
+      Memory: "8192"
+      ParallelEnabled: "1"
+      ParallelWorkers: "2"
+    parallel-8:
+      Cpu: "16384"
+      Memory: "57344"
+      ParallelEnabled: "1"
+      ParallelWorkers: "8"
+
 Resources:
   # S3 Event Rule to trigger Lambda on new uploads
   S3UploadEventRule:
@@ -1019,6 +1043,65 @@ Resources:
       RetentionInDays: 30
 
   # --- Step Functions ---
+  BenchmarkStepFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/stepfunctions/ai4ng-${Environment}-benchmark-state-machine
+      RetentionInDays: 30
+
+  # --- Step Functions ---
+  BenchmarkStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ai4ng-${Environment}-benchmark-state-machine
+      DefinitionUri: EEGBenchmarkStateMachine.asl.json
+      DefinitionSubstitutions:
+        BenchmarkEcsClusterArn: !GetAtt EEGFargateCluster.Arn
+        BenchmarkTaskDefinitionArn: !Ref EEGFargateTaskDefinition
+        PrivateSG:
+          Fn::ImportValue: NetworkStack-PrivateSG
+        PrivateSubnetId1: !Select
+          - 0
+          - !Split
+            - ","
+            - Fn::ImportValue: NetworkStack-PrivateSubnetIds
+        PrivateSubnetId2: !Select
+          - 1
+          - !Split
+            - ","
+            - Fn::ImportValue: NetworkStack-PrivateSubnetIds
+      Role: !GetAtt EEGStepFunctionRole.Arn
+      Logging:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt BenchmarkStepFunctionLogGroup.Arn
+      Tracing:
+        Enabled: true
+      Tags:
+        TrainingPipeline: "true"
+        Project: AI4NG
+        Environment: !Ref Environment
+
+  BenchmarkStepFunctionFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ai4ng-${Environment}-benchmark-stepfunction-failures
+      AlarmDescription: Alert when benchmark Step Function executions fail
+      MetricName: ExecutionsFailed
+      Namespace: AWS/States
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: StateMachineArn
+          Value: !Ref BenchmarkStateMachine
+      AlarmActions:
+        - !Ref ProcessingNotificationTopic
+
   ProcessingStateMachine:
     Type: AWS::Serverless::StateMachine
     Properties:
@@ -1028,6 +1111,10 @@ Resources:
         ProcessingStatusTable: !Ref ProcessingStatusTable
         EEGFargateCluster: !GetAtt EEGFargateCluster.Arn
         EEGFargateTaskDefinition: !Ref EEGFargateTaskDefinition
+        MiTaskCpu: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Cpu]
+        MiTaskMemory: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Memory]
+        MiParallelEnabled: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, ParallelEnabled]
+        MiParallelWorkers: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, ParallelWorkers]
         PrivateSG:
           Fn::ImportValue: NetworkStack-PrivateSG
         PrivateSubnetId1: !Select
@@ -1065,6 +1152,10 @@ Resources:
         Project: AI4NG
         Environment: !Ref Environment
 Outputs:
+  EEGBenchmarkStateMachineArn:
+    Value: !Ref BenchmarkStateMachine
+  BenchmarkStateMachineLogGroupName:
+    Value: !Ref BenchmarkStepFunctionLogGroup
   # --- S3 Buckets ---
   EEGResultsBucketName:
     Description: S3 bucket name for EEG processing results

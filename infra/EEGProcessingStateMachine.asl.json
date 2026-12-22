@@ -516,6 +516,8 @@
                     }
                 },
                 "Overrides": {
+                    "Cpu": "${MiTaskCpu}",
+                    "Memory": "${MiTaskMemory}",
                     "ContainerOverrides": [
                         {
                             "Name": "eeg-classifier",
@@ -535,6 +537,14 @@
                                 {
                                     "Name": "SESSION_ID",
                                     "Value.$": "States.JsonToString($.sessionInfo.sessionId)"
+                                },
+                                {
+                                    "Name": "PARALLEL_ENABLED",
+                                    "Value": "${MiParallelEnabled}"
+                                },
+                                {
+                                    "Name": "PARALLEL_WORKERS",
+                                    "Value": "${MiParallelWorkers}"
                                 }
                             ]
                         }

@@ -1,21 +1,40 @@
 version: 0.2
 
+env:
+  shell: bash
+
 phases:
   pre_build:
     commands:
       - 'echo "Pre-build phase started on $(date)"'
       - 'echo "Fetching ECR repository URI..."'
-      - 'export ECR_URI=$(aws cloudformation list-exports --query "Exports[?Name==''AI4NG-${Environment}-ClassifierECRRepositoryUri''].Value | [0]" --output text)'
       - |
-        if [ -z "$ECR_URI" ] || [ "$ECR_URI" = "None" ]; then
-          echo "ERROR: ECR URI not found for export AI4NG-${Environment}-ClassifierECRRepositoryUri"
+        # JSON output evaluates the query across all export pages, not per page.
+        if ! ECR_URI_JSON=$(aws cloudformation list-exports \
+          --region "$AWS_DEFAULT_REGION" \
+          --query "Exports[?Name=='AI4NG-${Environment}-ClassifierECRRepositoryUri'].Value | [0]" \
+          --output json); then
+          echo "ERROR: failed to look up ECR repository export" >&2
           exit 1
         fi
+
+        # Accept only one JSON string containing an ECR repository URI.
+        # ECR names contain no JSON escapes, so Bash can validate and extract
+        # the value without introducing a separate JSON parser dependency.
+        ECR_URI_PATTERN='^"([0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(\.cn)?/[a-z0-9][a-z0-9._/-]*)"$'
+        if [[ ! "$ECR_URI_JSON" =~ $ECR_URI_PATTERN ]]; then
+          echo "ERROR: missing or invalid ECR repository URI for AI4NG-${Environment}-ClassifierECRRepositoryUri" >&2
+          exit 1
+        fi
+        export ECR_URI="${BASH_REMATCH[1]}"
+        export ECR_REGISTRY="${ECR_URI%%/*}"
       - 'echo "ECR URI: $ECR_URI"'
-      - 'export ECR_REGISTRY=$(echo "$ECR_URI" | cut -d''/'' -f1)'
       - 'export COMMIT_HASH=$(echo "${CODEBUILD_RESOLVED_SOURCE_VERSION:-manual}" | cut -c 1-7)'
       - 'echo "Logging into ECR..."'
-      - 'aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"'
+      - |
+        set -o pipefail
+        aws ecr get-login-password --region "$AWS_DEFAULT_REGION" |
+          docker login --username AWS --password-stdin "$ECR_REGISTRY"
 
   build:
     commands:
@@ -31,3 +50,9 @@ phases:
       - 'echo "Images pushed successfully"'
       - 'echo "  $ECR_URI:latest"'
       - 'echo "  $ECR_URI:$COMMIT_HASH"'
+      - |
+        printf '{"imageUri":"%s","commitTag":"%s"}\n' "$ECR_URI:latest" "$COMMIT_HASH" > "$CODEBUILD_SRC_DIR/image-details.json"
+
+artifacts:
+  files:
+    - image-details.json
