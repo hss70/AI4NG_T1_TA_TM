@@ -66,7 +66,7 @@ write_benchmark_json() {
   ACTUAL_CORES="${ACTUAL_CORES:-$(nproc 2>/dev/null || echo "")}"
   jq -n \
     --arg benchmarkId "${BENCHMARK_ID:-}" \
-    --arg label "${BENCHMARK_LABEL:-}" \
+    --arg benchmarkLabel "${BENCHMARK_LABEL:-}" \
     --argjson runNumber "${BENCHMARK_RUN_NUMBER:-0}" \
     --arg userId "${USER_ID:-}" \
     --arg sessionName "${SESSION_NAME:-}" \
@@ -102,7 +102,7 @@ write_benchmark_json() {
     '
     {
       benchmarkId: $benchmarkId,
-      label: $label,
+      label: $benchmarkLabel,
       runNumber: $runNumber,
       timestampUtc: $timestamp,
       status: $status,
