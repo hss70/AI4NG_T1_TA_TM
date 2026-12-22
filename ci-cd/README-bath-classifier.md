@@ -13,9 +13,9 @@ network. The training job still runs in the existing private research subnets.
    `eu-west-2`, is `AVAILABLE` and can read this particular repository.
    GitHub App access must cover the repository. Check with the connection owner
    if the connection is shared. The old Neubiq ARN belongs to another account.
-2. Check `git status -sb`, `git remote -v` and the changes in this patch. The two
-   legacy workflows skip `uni-prod`. Keep the new buildspec on that branch.
-   Review any other workflows before publishing the branch.
+2. Review the source branch before publishing. The classifier pipeline reads
+   `ci-cd/buildspec-container-bath.yml` from `uni-prod`. Merge that file into
+   the pipeline source branch before applying the revised pipeline template.
 3. Make sure the source branch is safe to publish. CodeConnections copies the
    whole tracked snapshot into the Bath artifact bucket **before** the approval
    step. Do not include study data or a Firebase service-account key. A deleted
@@ -23,7 +23,7 @@ network. The training job still runs in the existing private research subnets.
    Rotate any real key that has been committed and follow the repository's
    credential remediation process. Do not print the key contents.
 4. Once reviewed, publish the clean `uni-prod` branch to the intended AI4NG
-   repository. Include `buildspec-container.yml` and the classifier inputs.
+   repository. Include `ci-cd/buildspec-container-bath.yml` and the classifier inputs.
    The pipeline reads the remote branch, including its buildspec.
 
 ## Check the connection and preview
@@ -70,16 +70,19 @@ Inspect the exact change set returned by the CLI. A fresh deployment should
 show five additions. Execution can start the source stage immediately. Check
 the commit shown in the Review stage before approving. The action builds the
 Linux amd64 image and publishes the first 12 characters of the Git commit
-as a tag, then publishes `latest`. It verifies both digests. A subsequent
-approval can replace `latest`, which the current Batch job definition uses.
-Leave the upload rule disabled until a synthetic session has succeeded.
+as a candidate tag. It leaves the live job definition and latest tag alone.
+Record the digest printed by the build. For a new stack, set
+`T1_CLASSIFIER_DIGEST` to that reviewed sha256 digest before running the
+preview tool. For an existing stack, review the separate image change with
+the previous digest recorded for rollback. See [release screening](RELEASE.md).
 An approval can incur CodeBuild, CodePipeline, logging and storage charges.
 
 ## After publication
 
 ```powershell
+$commitTag = (Read-Host 'First 12 characters of the reviewed commit')
 aws ecr describe-images @bath --repository-name ai4ng-prod-eeg-classifier `
-    --image-ids imageTag=latest `
+    --image-ids "imageTag=$commitTag" `
     --query "imageDetails[0].{Digest:imageDigest,Tags:imageTags,Published:imagePushedAt}" --output json
 ```
 

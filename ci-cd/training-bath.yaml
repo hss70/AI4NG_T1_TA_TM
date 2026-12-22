@@ -166,6 +166,7 @@ Resources:
                       - 'src/lambdas/**'
                       - 'infra/trainingPipelineTemplate.yaml'
                       - 'infra/EEGProcessingStateMachine.asl.json'
+                      - 'infra/EEGBenchmarkStateMachine.asl.json'
                       - 'ci-cd/buildspec-training-bath.yml'
                       - 'ci-cd/preview_training.py'
         - !Ref AWS::NoValue

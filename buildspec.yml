@@ -5,6 +5,7 @@ phases:
     runtime-versions:
       nodejs: 20
     commands:
+      - 'case "$Environment" in dev|staging) ;; *) echo "Use the Bath preview for production"; exit 1 ;; esac'
       - echo "Installing SAM CLI..."
       - pip install aws-sam-cli
       - sam --version

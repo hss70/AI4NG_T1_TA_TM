@@ -79,7 +79,7 @@ Resources:
       ServiceRole: !GetAtt BuildRole.Arn
       Source:
         Type: CODEPIPELINE
-        BuildSpec: buildspec-container.yml
+        BuildSpec: ci-cd/buildspec-container-bath.yml
       Artifacts:
         Type: CODEPIPELINE
       Environment:
@@ -152,7 +152,7 @@ Resources:
                     Includes: [uni-prod]
                   FilePaths:
                     Includes:
-                      - 'buildspec-container.yml'
+                      - 'ci-cd/buildspec-container-bath.yml'
                       - 'src/ContainerCode/Dockerfile'
                       - 'src/ContainerCode/download_and_run.sh'
                       - 'src/ContainerCode/ClassifierTraining/Standard-10-20-Cap81.locs'
@@ -194,7 +194,7 @@ Resources:
                 Version: '1'
               Configuration:
                 ExternalEntityLink: 'https://github.com/hss70/AI4NG_T1_TA_TM/commit/#{SourceVariables.CommitId}'
-                CustomData: 'Review commit #{SourceVariables.CommitId}, including buildspec-container.yml and src/ContainerCode. Approval will run a privileged Docker build and publish the commit tag and latest to Bath ECR.'
+                CustomData: 'Review commit #{SourceVariables.CommitId}, including ci-cd/buildspec-container-bath.yml and src/ContainerCode. Approval will run a privileged Docker build and publish a commit-tagged candidate only. Review its digest separately before activation.'
               RunOrder: 1
         - Name: Build
           Actions:

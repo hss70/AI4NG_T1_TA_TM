@@ -6,12 +6,29 @@ export WORK_DIR="/app/work"
 export HOME_DIR="$WORK_DIR"  # For MATLAB compatibility
 export WORK_PATH="$WORK_DIR/Work"
 export OUTPUT_DIR="$WORK_DIR/Results"
+export PARALLEL_ENABLED="${PARALLEL_ENABLED:-0}"
+export PARALLEL_WORKERS="${PARALLEL_WORKERS:-1}"
+export PARALLEL_PROFILE_FILE="${PARALLEL_PROFILE_FILE:-}"
+export LOCAL_SKIP_MATLAB="${LOCAL_SKIP_MATLAB:-0}"
+export LOCAL_COPY_OUTPUT="${LOCAL_COPY_OUTPUT:-1}"
+export MCR_CACHE_ROOT="${MCR_CACHE_ROOT:-/tmp/mcr-cache}"
+export MATLAB_PREFDIR="${MATLAB_PREFDIR:-/tmp/matlab-prefs}"
+
+if [[ ! "$PARALLEL_ENABLED" =~ ^[01]$ || ! "$PARALLEL_WORKERS" =~ ^[1-9][0-9]*$ ||
+      ! "$LOCAL_SKIP_MATLAB" =~ ^[01]$ || ! "$LOCAL_COPY_OUTPUT" =~ ^[01]$ ]]; then
+    echo "ERROR: invalid parallel or local execution settings" >&2
+    exit 2
+fi
+echo "Parallel enabled=$PARALLEL_ENABLED workers=$PARALLEL_WORKERS; LOCAL_SKIP_MATLAB=$LOCAL_SKIP_MATLAB"
 
 # Create required directories
 mkdir -p \
   "$WORK_DIR/Dependents" \
   "$WORK_PATH/CSV/$USER_ID/$SESSION_ID" \
   "$WORK_PATH/Results" \
+  "$OUTPUT_DIR" \
+  "$MCR_CACHE_ROOT" \
+  "$MATLAB_PREFDIR" \
   "/app/output"
 
 # Copy the EEG channel locations file to Dependents
@@ -20,11 +37,11 @@ cp /app/Standard-10-20-Cap81.locs "$WORK_DIR/Dependents/"
 # Check if AWS_ENDPOINT_URL is set for LocalStack
 if [[ -n "${AWS_ENDPOINT_URL:-}" ]]; then
   echo "Using custom S3 endpoint: $AWS_ENDPOINT_URL"
-  aws_opts="--endpoint-url=$AWS_ENDPOINT_URL"
+  aws_opts=("--endpoint-url=$AWS_ENDPOINT_URL")
   
   # Download input file from LocalStack S3
   echo "Downloading $INPUT_FILE from $UPLOAD_BUCKET using LocalStack"
-  aws $aws_opts s3 cp "s3://${UPLOAD_BUCKET}/${INPUT_FILE}" /app/input.zip
+  aws "${aws_opts[@]}" s3 cp "s3://${UPLOAD_BUCKET}/${INPUT_FILE}" /app/input.zip
 elif [[ -d "/test_data" ]]; then
   # For local testing, use mounted volume instead of S3
   echo "LOCAL TEST MODE: Using mounted test data"
@@ -55,9 +72,13 @@ if [[ -f "$METADATA_FILE" ]]; then
     # Export other metadata fields as environment variables
     while IFS="=" read -r key value; do
         key="${key//[^a-zA-Z0-9_]/_}"  # Sanitize key
-        if [[ ! $key =~ ^(USER_ID|SESSION_ID|INPUT_FILE|UPLOAD_BUCKET|RESULTS_BUCKET)$ ]]; then
+        # Uploaded metadata must not override task settings or enable mock training.
+        if [[ $key =~ ^(USER_ID|SESSION_NAME|SESSION_ID|INPUT_FILE|UPLOAD_BUCKET|RESULTS_BUCKET|WORK_DIR|HOME_DIR|WORK_PATH|OUTPUT_DIR|MATLAB_RUNTIME_ROOT|MCR_CACHE_ROOT|MATLAB_PREFDIR|PATH|LD_LIBRARY_PATH|LD_PRELOAD|BASH_ENV|ENV)$ ]] ||
+           [[ $key == PARALLEL_* || $key == BENCHMARK_* || $key == LOCAL_* || $key == AWS_* ]]; then
+            continue
+        fi
+        if [[ $key =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
             export "$key"="$value"
-            echo "Set env: $key : $value"
         fi
     done < <(jq -r 'to_entries[] | "\(.key)=\(.value | tostring)"' "$METADATA_FILE")
 else
@@ -77,17 +98,19 @@ echo "Current directory: $(pwd)"
 echo "MATLAB executable: $(ls -la /app/FBCSP_Training 2>/dev/null || echo 'Not found')"
 echo "Dependencies file: $(ls -la /app/Standard-10-20-Cap81.locs 2>/dev/null || echo 'Not found')"
 echo "Work directory contents:"
-find $WORK_DIR -type f 2>/dev/null | head -10
+find "$WORK_DIR" -type f 2>/dev/null | head -10 || true
 echo "========================"
 
-# For local testing, we'll skip running the actual MATLAB executable
-if [[ -d "/test_data" ]]; then
-    echo "LOCAL TEST MODE: Skipping MATLAB execution"
+# Mounted data must exercise MATLAB unless mock mode is explicitly requested.
+start_time=$(date +%s)
+if [[ "$LOCAL_SKIP_MATLAB" == "1" ]]; then
+    echo "LOCAL MOCK MODE: Skipping MATLAB execution (not a training benchmark)"
     EXIT_CODE=0
     # Create dummy result files
     echo "Creating dummy result files"
     cat > "$OUTPUT_DIR/classifier_output.json" << EOF
 {
+  "dummy": true,
   "classifierType": "FBCSP",
   "channels": $EEGChannels,
   "samplingRate": $Frequency,
@@ -106,8 +129,9 @@ EOF
     echo "Test model data" > "$OUTPUT_DIR/model.mat"
     cat > "$OUTPUT_DIR/metadata_output.json" << EOF
 {
-  "subjectId": "$SubjectID",
-  "sessionType": "$SessionType",
+  "dummy": true,
+  "subjectId": "${SubjectID:-test-user}",
+  "sessionType": "${SessionType:-test-session}",
   "processingTime": 120,
   "artifactRejectionRate": 0.05,
   "signalQuality": "good",
@@ -117,6 +141,7 @@ EOF
     # Create the specific file that the state machine looks for
     cat > "$OUTPUT_DIR/FBCSP_online_setup_prep_01 [online].json" << EOF
 {
+  "dummy": true,
   "classifierName": "FBCSP_online_setup_prep_01",
   "mode": "online",
   "parameters": {
@@ -132,9 +157,7 @@ EOF
 else
     # Run MATLAB executable using the runner script
     echo "Running MATLAB executable"
-    start_time=$(date +%s)
-    ./run_FBCSP_Training.sh ${MATLAB_RUNTIME_ROOT:-/opt/matlabruntime/R2024b} || EXIT_CODE=$?
-    end_time=$(date +%s)
+    ./run_FBCSP_Training.sh "${MATLAB_RUNTIME_ROOT:-/opt/matlabruntime/R2024b}" || EXIT_CODE=$?
     EXIT_CODE=${EXIT_CODE:-0}
 
     # Exit immediately if MATLAB failed
@@ -143,64 +166,61 @@ else
         exit $EXIT_CODE
     fi
 fi
+end_time=$(date +%s)
+
+# Do not record a successful benchmark if the executable produced no files.
+if [[ -z "$(find "$OUTPUT_DIR" -type f -print -quit)" ]]; then
+    echo "ERROR: MATLAB produced no output files" >&2
+    exit 1
+fi
 
 # Generate results path
 RESULTS_PATH="$USER_ID/$SESSION_ID/results"
 
-# Create manifest file
+# Preserve the local manifest contract with relative paths, excluding itself.
 MANIFEST="/app/output/manifest.json"
-echo '{' > "$MANIFEST"
-echo '  "userId": "'"$USER_ID"'",' >> "$MANIFEST"
-echo '  "sessionId": "'"$SESSION_ID"'",' >> "$MANIFEST"
-echo '  "inputFile": "'"$INPUT_FILE"'",' >> "$MANIFEST"
-echo '  "startTime": '"$(date +%s)"',' >> "$MANIFEST"
-echo '  "endTime": '"$(date +%s)"',' >> "$MANIFEST"
-echo '  "resultsPath": "'"$RESULTS_PATH"'",' >> "$MANIFEST"
-echo '  "exitCode": '"$EXIT_CODE"',' >> "$MANIFEST"
-echo '  "hasMetadata": true,' >> "$MANIFEST"
-echo '  "metadataFile": "metadata_output.json",' >> "$MANIFEST"
-echo '  "outputFiles": [' >> "$MANIFEST"
-
-# Copy all files and directories recursively
-cp -r "$OUTPUT_DIR"/* /app/output/ 2>/dev/null || true
-
-# List all output files recursively
-first_file=true
-while IFS= read -r -d '' file; do
-    if [ -f "$file" ]; then
-        if [ "$first_file" = false ]; then
-            echo ',' >> "$MANIFEST"
-        fi
-        # Get relative path from /app/output/
-        relative_path="${file#/app/output/}"
-        echo "Adding to manifest: $relative_path"
-        echo -n '    "'"$relative_path"'"' >> "$MANIFEST"
-        first_file=false
-    fi
-done < <(find /app/output -type f -print0 2>/dev/null)
-
-echo '' >> "$MANIFEST"
-echo '  ]' >> "$MANIFEST"
-echo '}' >> "$MANIFEST"
+cp -a "$OUTPUT_DIR"/. /app/output/
+OUTPUT_FILES_JSON=$(find /app/output -type f ! -name manifest.json -printf '%P\n' | sort | jq -R . | jq -s .)
+has_metadata=false
+if [[ -f /app/output/metadata_output.json ]]; then
+    has_metadata=true
+fi
+jq -n \
+    --arg userId "$USER_ID" \
+    --arg sessionId "$SESSION_ID" \
+    --arg inputFile "${INPUT_FILE:-test_data.zip}" \
+    --arg resultsPath "$RESULTS_PATH" \
+    --argjson startTime "$start_time" \
+    --argjson endTime "$end_time" \
+    --argjson exitCode "$EXIT_CODE" \
+    --argjson hasMetadata "$has_metadata" \
+    --argjson mock "$LOCAL_SKIP_MATLAB" \
+    --argjson outputFiles "$OUTPUT_FILES_JSON" \
+    '{userId:$userId,sessionId:$sessionId,inputFile:$inputFile,startTime:$startTime,endTime:$endTime,
+      resultsPath:$resultsPath,exitCode:$exitCode,hasMetadata:$hasMetadata,
+      metadataFile:(if $hasMetadata then "metadata_output.json" else null end),
+      mock:($mock == 1),outputFiles:$outputFiles}' > "$MANIFEST"
 
 # Check if AWS_ENDPOINT_URL is set for LocalStack
 if [[ -n "${AWS_ENDPOINT_URL:-}" ]]; then
     echo "Uploading results to $RESULTS_BUCKET/$RESULTS_PATH/ using LocalStack"
-    aws_opts="--endpoint-url=$AWS_ENDPOINT_URL"
-    aws $aws_opts s3 cp /app/output/ "s3://$RESULTS_BUCKET/$RESULTS_PATH/" --recursive
+    aws_opts=("--endpoint-url=$AWS_ENDPOINT_URL")
+    aws "${aws_opts[@]}" s3 cp /app/output/ "s3://$RESULTS_BUCKET/$RESULTS_PATH/" --recursive
     
     # Also upload the classifier file to the session root for the state machine to find
     if [ -f "/app/output/FBCSP_online_setup_prep_01 [online].json" ]; then
-        aws $aws_opts s3 cp "/app/output/FBCSP_online_setup_prep_01 [online].json" "s3://$RESULTS_BUCKET/$USER_ID/$SESSION_ID/FBCSP_online_setup_prep_01 [online].json"
+        aws "${aws_opts[@]}" s3 cp "/app/output/FBCSP_online_setup_prep_01 [online].json" "s3://$RESULTS_BUCKET/$USER_ID/$SESSION_ID/FBCSP_online_setup_prep_01 [online].json"
     fi
     
     # Upload manifest to session root
-    aws $aws_opts s3 cp "/app/output/manifest.json" "s3://$RESULTS_BUCKET/$USER_ID/$SESSION_ID/manifest.json"
+    aws "${aws_opts[@]}" s3 cp "/app/output/manifest.json" "s3://$RESULTS_BUCKET/$USER_ID/$SESSION_ID/manifest.json"
 elif [[ -d "/test_data" ]]; then
     # For local testing, copy results to mounted volume
-    echo "LOCAL TEST MODE: Copying results to /test_data/output"
-    mkdir -p /test_data/output
-    cp -r /app/output/* /test_data/output/
+    if [[ "$LOCAL_COPY_OUTPUT" == "1" ]]; then
+        echo "LOCAL TEST MODE: Copying results to /test_data/output"
+        mkdir -p /test_data/output
+        cp -a /app/output/. /test_data/output/
+    fi
 else
     # Upload results to AWS S3
     echo "Uploading results to $RESULTS_BUCKET/$RESULTS_PATH/"

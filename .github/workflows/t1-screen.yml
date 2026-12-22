@@ -1,0 +1,27 @@
+name: T1 release screening
+on:
+  push:
+    branches: [uni-dev]
+  pull_request:
+    branches: [uni-prod]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  screen:
+    name: T1 screening
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cfn-lint
+      - run: bash ci-cd/screen.sh
+      - run: cfn-lint -r eu-west-2 -t infra/trainingPipelineTemplate.yaml ci-cd/classifier-bath.yaml ci-cd/training-bath.yaml

@@ -22,8 +22,8 @@ Parameters:
   ClassifierImageRef:
     Type: String
     Default: ":latest"
-    AllowedPattern: '^(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$'
-    Description: ECR tag including the colon or digest including the at sign.
+    AllowedPattern: '^(:latest|@sha256:[0-9a-f]{64})$'
+    Description: Use @sha256 with an approved digest for prod. The :latest tag is for dev or staging only.
 
   NotificationEmail:
     Type: String
@@ -31,6 +31,13 @@ Parameters:
     Default: hss70@bath.ac.uk
     AllowedPattern: ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$
     ConstraintDescription: Must be a valid email address
+
+Rules:
+  RequireProdDigest:
+    RuleCondition: !Equals [!Ref Environment, prod]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ClassifierImageRef, ":latest"]]
+        AssertDescription: Production requires an approved classifier digest.
 
 Mappings:
   MiExecutionProfiles:
@@ -1089,7 +1096,56 @@ Resources:
       LogGroupName: !Sub /aws/stepfunctions/ai4ng-${Environment}-processing-state-machine
       RetentionInDays: 30
 
+  BenchmarkStepFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/stepfunctions/ai4ng-${Environment}-benchmark-state-machine
+      RetentionInDays: 30
+
   # --- Step Functions ---
+  BenchmarkStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ai4ng-${Environment}-benchmark-state-machine
+      DefinitionUri: EEGBenchmarkStateMachine.asl.json
+      DefinitionSubstitutions:
+        BatchQueue: !Ref EEGJobQueue
+        BatchDefinition: !Ref EEGJobDefinition
+        WorkflowStack: !Ref AWS::StackName
+        ResultsBucket: !Ref EEGResultsBucket
+        MaxVcpu: !FindInMap [MiExecutionProfiles, !Ref MiExecutionProfile, Vcpu]
+      Role: !GetAtt EEGStepFunctionRole.Arn
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt BenchmarkStepFunctionLogGroup.Arn
+      Tracing:
+        Enabled: false
+      Tags:
+        TrainingPipeline: "true"
+        Project: AI4NG
+        Environment: !Ref Environment
+
+  BenchmarkStepFunctionFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ai4ng-${Environment}-benchmark-stepfunction-failures
+      AlarmDescription: Alert when benchmark Step Function executions fail
+      MetricName: ExecutionsFailed
+      Namespace: AWS/States
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: StateMachineArn
+          Value: !Ref BenchmarkStateMachine
+      AlarmActions:
+        - !Ref ProcessingNotificationTopic
+
   ProcessingStateMachine:
     Type: AWS::Serverless::StateMachine
     Properties:
@@ -1125,6 +1181,10 @@ Resources:
         Project: AI4NG
         Environment: !Ref Environment
 Outputs:
+  EEGBenchmarkStateMachineArn:
+    Value: !Ref BenchmarkStateMachine
+  BenchmarkStateMachineLogGroupName:
+    Value: !Ref BenchmarkStepFunctionLogGroup
   # --- S3 Buckets ---
   EEGResultsBucketName:
     Description: S3 bucket name for EEG processing results

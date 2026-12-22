@@ -1,0 +1,55 @@
+version: 0.2
+env:
+  shell: bash
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+  pre_build:
+    commands:
+      - |
+        set -euo pipefail
+        test "$Environment" = prod
+        test "$AI4NG_SOURCE_SHA" = "$CODEBUILD_RESOLVED_SOURCE_VERSION"
+        test "$AWS_DEFAULT_REGION" = eu-west-2
+        test "$(aws sts get-caller-identity --query Account --output text)" = 748752133403
+        [[ "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+        ECR_URI=$(aws cloudformation list-exports --query "Exports[?Name=='AI4NG-${Environment}-ClassifierECRRepositoryUri'].Value | [0]" --output json | jq -er 'select(type == "string" and length > 0)')
+        test "$ECR_URI" = "$EXPECTED_ECR_URI"
+        test "$ECR_URI" = 748752133403.dkr.ecr.eu-west-2.amazonaws.com/ai4ng-prod-eeg-classifier
+        bash ci-cd/screen.sh
+        export ECR_URI
+        export COMMIT_HASH="${AI4NG_SOURCE_SHA:0:12}"
+        aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
+
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR/src/ContainerCode"
+        # Send only the reviewed input files to the Docker daemon.
+        context=$(mktemp -d)
+        trap 'rm -rf "$context"' EXIT
+        for item in Dockerfile download_and_run.sh ClassifierTraining/Standard-10-20-Cap81.locs ClassifierTraining/output/FBCSP_Training ClassifierTraining/output/run_FBCSP_Training.sh; do
+          test -s "$item" && test ! -L "$item" || { echo "Check $item"; exit 1; }
+          cp --parents "$item" "$context"
+        done
+        docker build --platform linux/amd64 -t "$ECR_URI:$COMMIT_HASH" "$context"
+        docker run --rm --network none --entrypoint /bin/sh "$ECR_URI:$COMMIT_HASH" -ec '
+          test -x /app/FBCSP_Training
+          test -s /app/Standard-10-20-Cap81.locs
+          bash -n /app/download_and_run.sh
+          sh -n /app/run_FBCSP_Training.sh
+          aws --version
+          jq --version'
+  post_build:
+    commands:
+      - |
+        set -euo pipefail
+        test "$CODEBUILD_BUILD_SUCCEEDING" = 1 || { echo "Earlier phase failed. Skipping publication."; exit 1; }
+        docker push "$ECR_URI:$COMMIT_HASH"
+        repo="${ECR_URI#*/}"
+        digest=$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$COMMIT_HASH" --query 'imageDetails[0].imageDigest' --output text)
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        echo "Candidate $ECR_URI:$COMMIT_HASH uses @$digest. Review separately before activation."
