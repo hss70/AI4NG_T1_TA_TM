@@ -3,17 +3,22 @@ env:
   shell: bash
 
 phases:
+  install:
+    runtime-versions:
+      nodejs: 22
   pre_build:
     commands:
       - |
         set -euo pipefail
         test "$Environment" = prod
+        test "$AI4NG_SOURCE_SHA" = "$CODEBUILD_RESOLVED_SOURCE_VERSION"
         test "$AWS_DEFAULT_REGION" = eu-west-2
         test "$(aws sts get-caller-identity --query Account --output text)" = 748752133403
         [[ "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
         ECR_URI=$(aws cloudformation list-exports --query "Exports[?Name=='AI4NG-${Environment}-ClassifierECRRepositoryUri'].Value | [0]" --output json | jq -er 'select(type == "string" and length > 0)')
         test "$ECR_URI" = "$EXPECTED_ECR_URI"
         test "$ECR_URI" = 748752133403.dkr.ecr.eu-west-2.amazonaws.com/ai4ng-prod-eeg-classifier
+        bash ci-cd/screen.sh
         export ECR_URI
         export COMMIT_HASH="${AI4NG_SOURCE_SHA:0:12}"
         aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
@@ -44,10 +49,7 @@ phases:
         set -euo pipefail
         test "$CODEBUILD_BUILD_SUCCEEDING" = 1 || { echo "Earlier phase failed. Skipping publication."; exit 1; }
         docker push "$ECR_URI:$COMMIT_HASH"
-        docker tag "$ECR_URI:$COMMIT_HASH" "$ECR_URI:latest"
-        docker push "$ECR_URI:latest"
         repo="${ECR_URI#*/}"
         digest=$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$COMMIT_HASH" --query 'imageDetails[0].imageDigest' --output text)
-        latest=$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag=latest --query 'imageDetails[0].imageDigest' --output text)
-        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$digest" = "$latest" ]]
-        echo "Published $ECR_URI:$COMMIT_HASH and :latest at $digest"
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        echo "Candidate $ECR_URI:$COMMIT_HASH uses @$digest. Review separately before activation."

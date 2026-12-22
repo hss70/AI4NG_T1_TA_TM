@@ -70,16 +70,19 @@ Inspect the exact change set returned by the CLI. A fresh deployment should
 show five additions. Execution can start the source stage immediately. Check
 the commit shown in the Review stage before approving. The action builds the
 Linux amd64 image and publishes the first 12 characters of the Git commit
-as a tag, then publishes `latest`. It verifies both digests. A subsequent
-approval can replace `latest`, which the current Batch job definition uses.
-Leave the upload rule disabled until a synthetic session has succeeded.
+as a candidate tag. It leaves the live job definition and latest tag alone.
+Record the digest printed by the build. For a new stack, set
+`T1_CLASSIFIER_DIGEST` to that reviewed sha256 digest before running the
+preview tool. For an existing stack, review the separate image change with
+the previous digest recorded for rollback. See [release screening](RELEASE.md).
 An approval can incur CodeBuild, CodePipeline, logging and storage charges.
 
 ## After publication
 
 ```powershell
+$commitTag = (Read-Host 'First 12 characters of the reviewed commit')
 aws ecr describe-images @bath --repository-name ai4ng-prod-eeg-classifier `
-    --image-ids imageTag=latest `
+    --image-ids "imageTag=$commitTag" `
     --query "imageDetails[0].{Digest:imageDigest,Tags:imageTags,Published:imagePushedAt}" --output json
 ```
 

@@ -22,8 +22,8 @@ Parameters:
   ClassifierImageRef:
     Type: String
     Default: ":latest"
-    AllowedPattern: '^(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$'
-    Description: ECR tag including the colon or digest including the at sign.
+    AllowedPattern: '^(:latest|@sha256:[0-9a-f]{64})$'
+    Description: Use @sha256 with an approved digest for prod. The :latest tag is for dev or staging only.
 
   NotificationEmail:
     Type: String
@@ -31,6 +31,13 @@ Parameters:
     Default: hss70@bath.ac.uk
     AllowedPattern: ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$
     ConstraintDescription: Must be a valid email address
+
+Rules:
+  RequireProdDigest:
+    RuleCondition: !Equals [!Ref Environment, prod]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ClassifierImageRef, ":latest"]]
+        AssertDescription: Production requires an approved classifier digest.
 
 Mappings:
   MiExecutionProfiles:

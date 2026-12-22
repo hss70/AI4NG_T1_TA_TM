@@ -64,15 +64,14 @@ def check_bath():
     if "AI4NG-prod-ProcessingStateMachineArn" in exports:
         sys.exit("A prod training workflow is already exported. Review it before any migration.")
     print("Matched the Bath deployment role, exports and existing research network.")
-    image = aws("ecr", "describe-images", "--repository-name", "ai4ng-prod-eeg-classifier",
-                "--image-ids", "imageTag=latest", "--query", "imageDetails[0].imageDigest",
-                warn_only=True)
-    if isinstance(image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-        ref = "@" + image
-        print("Preview pins the current latest classifier image to", image)
-    else:
-        ref = ":latest"
-        print("No verified classifier digest. Preview uses :latest. Check the image before MI tests.")
+    image = os.environ.get("T1_CLASSIFIER_DIGEST", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        sys.exit("Set T1_CLASSIFIER_DIGEST to the reviewed sha256 digest.")
+    verified = aws("ecr", "describe-images", "--repository-name", "ai4ng-prod-eeg-classifier",
+                   "--image-ids", "imageDigest=" + image, "--query", "imageDetails[0].imageDigest")
+    if verified != image:
+        sys.exit("Classifier digest not found in the production repository.")
+    ref = "@" + image
     trainer = aws("lambda", "get-function-configuration", "--function-name", "ai4ng-prod-mvep-training",
                   "--query", "State", warn_only=True)
     print("mVEP trainer state:", trainer or "unverified. Deploy separately before mVEP training.")
