@@ -355,6 +355,7 @@ Resources:
   S3EventProcessorLambdaRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-s3-event-processor-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -424,6 +425,7 @@ Resources:
   SessionRouterLambdaRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-session-router-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -485,6 +487,7 @@ Resources:
   ManifestProcessorLambdaRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-manifest-processor-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -545,6 +548,7 @@ Resources:
   ClassifierProcessorLambdaRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-classifier-processor-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -600,6 +604,7 @@ Resources:
   ResultsMetadataLambdaRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-results-metadata-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -657,6 +662,7 @@ Resources:
   AdminRetriggerLambdaRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-admin-retrigger-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -850,6 +856,7 @@ Resources:
   EEGTaskExecutionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-ecs-task-execution-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -887,6 +894,7 @@ Resources:
   EEGBatchJobRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-batch-job-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -920,6 +928,7 @@ Resources:
   EEGStepFunctionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [IsDev, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/BathDelegatedBoundaryPolicy', !Ref 'AWS::NoValue']
       RoleName: !Sub UOB_Service_ai4ng-${Environment}-stepfunction-execution-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
