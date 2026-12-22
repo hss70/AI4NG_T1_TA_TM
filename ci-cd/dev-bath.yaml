@@ -173,7 +173,7 @@ Resources:
                 Action: [s3:PutObject, s3:AbortMultipartUpload]
                 Resource: !Sub '${Artifacts.Arn}/templates/*'
               - Effect: Allow
-                Action: [cloudformation:DescribeStacks, cloudformation:DescribeStackEvents, cloudformation:DescribeChangeSet, cloudformation:ExecuteChangeSet, cloudformation:DeleteChangeSet, cloudformation:GetTemplate]
+                Action: [cloudformation:DescribeStacks, cloudformation:DescribeStackEvents, cloudformation:DescribeChangeSet, cloudformation:ExecuteChangeSet, cloudformation:DeleteChangeSet, cloudformation:GetTemplate, cloudformation:GetTemplateSummary]
                 Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-T1-Training-dev/*
               - Effect: Allow
                 Action: cloudformation:CreateChangeSet

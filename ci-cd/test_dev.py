@@ -35,6 +35,13 @@ class DevTests(unittest.TestCase):
         self.assertNotIn("cloudformation:", json.dumps(resources["BuildRole"]))
         self.assertNotIn("ecr:PutImage", json.dumps(resources["DeployRole"]))
 
+    def test_template_summary_permission(self):
+        statements = resources["DeployRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        allowed = [s for s in statements if "cloudformation:GetTemplateSummary" in s["Action"]]
+        self.assertEqual(len(allowed), 1)
+        self.assertEqual(allowed[0]["Resource"],
+                         "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-T1-Training-dev/*")
+
     def test_preflight(self):
         net = {"NetworkStack-PrivateSG": "sg", "NetworkStack-PrivateSubnetIds": "a,b"}
         self.assertEqual(setup.prerequisites(net), (True, True))
