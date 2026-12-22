@@ -1,0 +1,306 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Bath T1 automatic dev delivery. Existing dev runtime stack required.
+Parameters:
+  ConnectionArn:
+    Type: String
+    AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[a-zA-Z0-9-]+$'
+  EnablePipeline:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+    Description: Set false only for initial role and bucket provisioning.
+  DetectChanges:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+Conditions:
+  StartPipeline: !Equals [!Ref EnablePipeline, 'true']
+Resources:
+  Artifacts:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub ai4ng-t1-dev-artifacts-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      VersioningConfiguration: {Status: Enabled}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      LifecycleConfiguration:
+        Rules:
+          - Id: AgeOutTransientPipelineFiles
+            Prefix: AI4NG-T1-dev/
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpirationInDays: 14
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-dev-t1-pipeline
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codepipeline.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: OrchestrateDev
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codeconnections:UseConnection, codestar-connections:UseConnection]
+                Resource: !Ref ConnectionArn
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds, codebuild:StopBuild]
+                Resource: [!GetAtt Build.Arn, !GetAtt Deploy.Arn]
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:GetBucketVersioning, s3:GetBucketAcl]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:GetObjectTagging, s3:GetObjectVersionTagging, s3:PutObject, s3:PutObjectTagging, s3:AbortMultipartUpload]
+                Resource: !Sub '${Artifacts.Arn}/AI4NG-T1-dev/*'
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/codebuild/AI4NG-T1-build-dev
+      RetentionInDays: 14
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-dev-t1-build
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:project/AI4NG-T1-build-dev
+      Policies:
+        - PolicyName: BuildDev
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BuildLogs.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:GetBucketVersioning, s3:GetBucketAcl]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub '${Artifacts.Arn}/*'
+
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub '${Artifacts.Arn}/AI4NG-T1-dev/Candidat*/*'
+                  - !Sub '${Artifacts.Arn}/packages/*'
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage, ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage, ecr:DescribeImages]
+                Resource: !ImportValue AI4NG-dev-ClassifierECRRepositoryArn
+
+  Build:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: AI4NG-T1-build-dev
+      ServiceRole: !GetAtt BuildRole.Arn
+      TimeoutInMinutes: 45
+      ConcurrentBuildLimit: 1
+      Artifacts: {Type: CODEPIPELINE}
+      LogsConfig:
+        CloudWatchLogs: {Status: ENABLED, GroupName: !Ref BuildLogs}
+      Environment:
+        Type: LINUX_CONTAINER
+        Image: aws/codebuild/standard:7.0
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - Name: ARTIFACT_BUCKET
+            Value: !Ref Artifacts
+          - Name: ECR_URI
+            Value: !ImportValue AI4NG-dev-ClassifierECRRepositoryUri
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: ci-cd/buildspec-dev.yml
+  DeployLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/codebuild/AI4NG-T1-deploy-dev
+      RetentionInDays: 14
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-dev-t1-deploy
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:project/AI4NG-T1-deploy-dev
+      Policies:
+        - PolicyName: DeployDev
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt DeployLogs.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:GetBucketVersioning, s3:GetBucketAcl]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub '${Artifacts.Arn}/*'
+
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub '${Artifacts.Arn}/templates/*'
+              - Effect: Allow
+                Action: [cloudformation:DescribeStacks, cloudformation:DescribeStackEvents, cloudformation:DescribeChangeSet, cloudformation:ExecuteChangeSet, cloudformation:DeleteChangeSet, cloudformation:GetTemplate]
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-T1-Training-dev/*
+              - Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-T1-Training-dev/*
+                Condition:
+                  'Null': {cloudformation:RoleArn: 'true'}
+              - Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Effect: Allow
+                Action: [lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:GetPolicy, lambda:ListTags, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration]
+                Resource:
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-s3-event-processor
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-session-router
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-manifest-processor
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-classifier-processor
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-results-metadata
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-admin-retrigger
+
+              - Effect: Allow
+                Action: [states:DescribeStateMachine, states:UpdateStateMachine, states:ListTagsForResource]
+                Resource:
+                  - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:ai4ng-dev-eeg-processing-state-machine
+                  - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:ai4ng-dev-benchmark-state-machine
+              - Effect: Allow
+                Action: [batch:RegisterJobDefinition, batch:DeregisterJobDefinition, batch:TagResource, batch:ListTagsForResource]
+                Resource:
+                  - !Sub arn:aws:batch:${AWS::Region}:${AWS::AccountId}:job-definition/ai4ng-dev-t1-classifier
+                  - !Sub arn:aws:batch:${AWS::Region}:${AWS::AccountId}:job-definition/ai4ng-dev-t1-classifier:*
+              - Effect: Allow
+                Action: batch:DescribeJobDefinitions
+                Resource: '*'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/UOB_Service_ai4ng-dev-ecs-task-execution-role
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/UOB_Service_ai4ng-dev-batch-job-role
+                Condition:
+                  StringEquals: {iam:PassedToService: ecs-tasks.amazonaws.com}
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/UOB_Service_ai4ng-dev-stepfunction-execution-role
+                Condition:
+                  StringEquals: {iam:PassedToService: states.amazonaws.com}
+
+  Deploy:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: AI4NG-T1-deploy-dev
+      ServiceRole: !GetAtt DeployRole.Arn
+      TimeoutInMinutes: 45
+      ConcurrentBuildLimit: 1
+      Artifacts: {Type: CODEPIPELINE}
+      LogsConfig:
+        CloudWatchLogs: {Status: ENABLED, GroupName: !Ref DeployLogs}
+      Environment:
+        Type: LINUX_CONTAINER
+        Image: aws/codebuild/standard:7.0
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - Name: ARTIFACT_BUCKET
+            Value: !Ref Artifacts
+          - Name: ECR_URI
+            Value: !ImportValue AI4NG-dev-ClassifierECRRepositoryUri
+      Source:
+        Type: CODEPIPELINE
+        # The deploy role never runs scripts from the source artifact.
+        BuildSpec: |
+          version: 0.2
+          env:
+            shell: bash
+          phases:
+            build:
+              commands:
+                - |
+                  set -euo pipefail
+                  [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
+                  [[ "$ARTIFACT_BUCKET" == ai4ng-t1-dev-artifacts-748752133403 ]]
+                  [[ "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$(jq -er .revision candidate.json)" == "$AI4NG_SOURCE_SHA" ]]
+                  image=$(jq -er .image candidate.json)
+                  [[ "$image" =~ ^@sha256:[0-9a-f]{64}$ ]]
+                  stack=AI4NG-T1-Training-dev
+                  aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0]' --output json |
+                    jq -e '(.RoleARN == null) and (.StackStatus == "CREATE_COMPLETE" or .StackStatus == "UPDATE_COMPLETE" or .StackStatus == "UPDATE_ROLLBACK_COMPLETE") and any(.Parameters[]; .ParameterKey == "Environment" and .ParameterValue == "dev")' >/dev/null
+                  aws cloudformation deploy --stack-name "$stack" --template-file packaged.yaml --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "templates/$AI4NG_SOURCE_SHA" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset --parameter-overrides Environment=dev UploadRuleState=DISABLED ClassifierImageRef="$image"
+                  echo "Dev deployment complete for $AI4NG_SOURCE_SHA using $image"
+  Pipeline:
+    Condition: StartPipeline
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: AI4NG-T1-dev
+      PipelineType: V2
+      ExecutionMode: QUEUED
+      RestartExecutionOnUpdate: false
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore: {Type: S3, Location: !Ref Artifacts}
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: DevSource
+              ActionTypeId: {Category: Source, Owner: AWS, Provider: CodeStarSourceConnection, Version: '1'}
+              Namespace: Revision
+              Configuration:
+                ConnectionArn: !Ref ConnectionArn
+                FullRepositoryId: hss70/AI4NG_T1_TA_TM
+                BranchName: uni-dev
+                DetectChanges: !Ref DetectChanges
+                OutputArtifactFormat: CODE_ZIP
+              OutputArtifacts: [{Name: SourceArtifact}]
+        - Name: ScreenAndBuild
+          Actions:
+            - Name: BuildDev
+              ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: '1'}
+              Configuration:
+                ProjectName: !Ref Build
+                EnvironmentVariables: '[{"name":"AI4NG_SOURCE_SHA","value":"#{Revision.CommitId}","type":"PLAINTEXT"}]'
+              InputArtifacts: [{Name: SourceArtifact}]
+              OutputArtifacts: [{Name: Candidate}]
+        - Name: DeployDev
+          Actions:
+            - Name: UpdateDev
+              ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: '1'}
+              Configuration:
+                ProjectName: !Ref Deploy
+                EnvironmentVariables: '[{"name":"AI4NG_SOURCE_SHA","value":"#{Revision.CommitId}","type":"PLAINTEXT"}]'
+              InputArtifacts: [{Name: Candidate}]
+Outputs:
+  PipelineName:
+    Condition: StartPipeline
+    Value: !Ref Pipeline
+  ArtifactBucket:
+    Value: !Ref Artifacts

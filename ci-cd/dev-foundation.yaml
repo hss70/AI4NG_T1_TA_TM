@@ -1,0 +1,49 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional Bath T1 dev prerequisites. Only create missing exports.
+Parameters:
+  CreateRepository: {Type: String, AllowedValues: ['true', 'false']}
+  CreateUpload: {Type: String, AllowedValues: ['true', 'false']}
+Conditions:
+  NeedRepository: !Equals [!Ref CreateRepository, 'true']
+  NeedUpload: !Equals [!Ref CreateUpload, 'true']
+Resources:
+  Repository:
+    Type: AWS::ECR::Repository
+    Condition: NeedRepository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: ai4ng-dev-eeg-classifier
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Clean untagged builds","selection":{"tagStatus":"untagged","countType":"sinceImagePushed","countUnit":"days","countNumber":14},"action":{"type":"expire"}}]}'
+  Upload:
+    Type: AWS::S3::Bucket
+    Condition: NeedUpload
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub ai4ng-dev-eeg-upload-${AWS::AccountId}
+      NotificationConfiguration:
+        EventBridgeConfiguration: {EventBridgeEnabled: true}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+Outputs:
+  ClassifierArn:
+    Condition: NeedRepository
+    Value: !GetAtt Repository.Arn
+    Export: {Name: AI4NG-dev-ClassifierECRRepositoryArn}
+  ClassifierUri:
+    Condition: NeedRepository
+    Value: !GetAtt Repository.RepositoryUri
+    Export: {Name: AI4NG-dev-ClassifierECRRepositoryUri}
+  UploadName:
+    Condition: NeedUpload
+    Value: !Ref Upload
+    Export: {Name: AI4NG-dev-EEGUploadBucketName}
+  UploadArn:
+    Condition: NeedUpload
+    Value: !GetAtt Upload.Arn
+    Export: {Name: AI4NG-dev-EEGUploadBucketArn}

@@ -39,6 +39,9 @@ Rules:
       - Assert: !Not [!Equals [!Ref ClassifierImageRef, ":latest"]]
         AssertDescription: Production requires an approved classifier digest.
 
+Conditions:
+  IsDev: !Equals [!Ref Environment, dev]
+
 Mappings:
   MiExecutionProfiles:
     serial:
@@ -689,9 +692,11 @@ Resources:
     Properties:
       TopicName: !Sub ai4ng-${Environment}-eeg-processing-notifications
       DisplayName: AI4NG EEG Processing Notifications
-      Subscription:
-        - Protocol: email
-          Endpoint: !Ref NotificationEmail
+      Subscription: !If
+        - IsDev
+        - !Ref AWS::NoValue
+        - - Protocol: email
+            Endpoint: !Ref NotificationEmail
       Tags:
         - Key: Project
           Value: AI4NG
@@ -940,7 +945,10 @@ Resources:
                 Action: batch:SubmitJob
                 Resource:
                   - !Ref EEGJobQueue
-                  - !Ref EEGJobDefinition
+                  - !If
+                    - IsDev
+                    - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job-definition/ai4ng-dev-t1-classifier:*
+                    - !Ref EEGJobDefinition
                   - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
               - Effect: Allow
                 Action: batch:DescribeJobs
@@ -949,7 +957,10 @@ Resources:
                 Action: batch:TagResource
                 Resource:
                   - !Ref EEGJobQueue
-                  - !Ref EEGJobDefinition
+                  - !If
+                    - IsDev
+                    - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job-definition/ai4ng-dev-t1-classifier:*
+                    - !Ref EEGJobDefinition
                   - !Sub arn:${AWS::Partition}:batch:${AWS::Region}:${AWS::AccountId}:job/*
                 Condition:
                   StringEquals:
@@ -1043,6 +1054,7 @@ Resources:
   EEGJobDefinition:
     Type: AWS::Batch::JobDefinition
     Properties:
+      JobDefinitionName: !If [IsDev, ai4ng-dev-t1-classifier, !Ref AWS::NoValue]
       Type: container
       PlatformCapabilities: [FARGATE]
       RetryStrategy:
