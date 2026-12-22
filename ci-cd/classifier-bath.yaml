@@ -1,0 +1,220 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Bath AI4NG classifier image publisher. Independent of the training stack.
+Parameters:
+  ConnectionArn:
+    Type: String
+    Description: Available GitHub connection authorised for hss70/AI4NG_T1_TA_TM in Bath
+    AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[A-Za-z0-9-]+$'
+  EnablePathTriggers:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Automatically start only for relevant uni-prod file changes.
+  DetectChanges:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Start a run on new uni-prod commits. Every run pauses before the Docker build.
+
+Conditions:
+  UsePathTriggers: !Equals [!Ref EnablePathTriggers, 'true']
+
+Resources:
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/codebuild/AI4NG-T1Docker-build-prod
+      RetentionInDays: 30
+
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-prod-classifier-build
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/AI4NG-T1Docker-build-prod
+      Policies:
+        - PolicyName: BuildClassifierOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BuildLogs.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:GetBucketAcl, s3:GetBucketVersioning]
+                Resource: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub
+                  - '${BucketArn}/AI4NG-T1Docker-prod/*'
+                  - BucketArn: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action: [cloudformation:ListExports, ecr:GetAuthorizationToken]
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchGetImage
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                  - ecr:DescribeImages
+                Resource: !ImportValue AI4NG-prod-ClassifierECRRepositoryArn
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: AI4NG-T1Docker-build-prod
+      ServiceRole: !GetAtt BuildRole.Arn
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: ci-cd/buildspec-container-bath.yml
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        Image: aws/codebuild/standard:7.0
+        ImagePullCredentialsType: CODEBUILD
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - Name: Environment
+            Value: prod
+          - Name: EXPECTED_ECR_URI
+            Value: !ImportValue AI4NG-prod-ClassifierECRRepositoryUri
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BuildLogs
+      TimeoutInMinutes: 60
+      ConcurrentBuildLimit: 1
+
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: UOB_Service_ai4ng-prod-classifier-pipeline
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SourceAndBuildClassifier
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codeconnections:UseConnection, codestar-connections:UseConnection]
+                Resource: !Ref ConnectionArn
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds, codebuild:StopBuild]
+                Resource: !GetAtt BuildProject.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketVersioning, s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !ImportValue AI4NG-prod-SamArtifactBucketArn
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:GetObjectTagging
+                  - s3:GetObjectVersionTagging
+                  - s3:PutObject
+                  - s3:PutObjectTagging
+                  - s3:AbortMultipartUpload
+                Resource: !Sub
+                  - '${BucketArn}/AI4NG-T1Docker-prod/*'
+                  - BucketArn: !ImportValue AI4NG-prod-SamArtifactBucketArn
+  ClassifierPipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: AI4NG-T1Docker-prod
+      PipelineType: V2
+      Triggers: !If
+        - UsePathTriggers
+        - - ProviderType: CodeStarSourceConnection
+            GitConfiguration:
+              SourceActionName: AI4NGSource
+              Push:
+                - Branches:
+                    Includes: [uni-prod]
+                  FilePaths:
+                    Includes:
+                      - 'ci-cd/buildspec-container-bath.yml'
+                      - 'src/ContainerCode/Dockerfile'
+                      - 'src/ContainerCode/download_and_run.sh'
+                      - 'src/ContainerCode/ClassifierTraining/Standard-10-20-Cap81.locs'
+                      - 'src/ContainerCode/ClassifierTraining/output/FBCSP_Training'
+                      - 'src/ContainerCode/ClassifierTraining/output/run_FBCSP_Training.sh'
+        - !Ref AWS::NoValue
+      ExecutionMode: QUEUED
+      RestartExecutionOnUpdate: false
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore:
+        Type: S3
+        Location: !ImportValue AI4NG-prod-SamArtifactBucketName
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: AI4NGSource
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: CodeStarSourceConnection
+                Version: '1'
+              Namespace: SourceVariables
+              Configuration:
+                ConnectionArn: !Ref ConnectionArn
+                FullRepositoryId: hss70/AI4NG_T1_TA_TM
+                BranchName: uni-prod
+                DetectChanges: !If [UsePathTriggers, 'false', !Ref DetectChanges]
+                OutputArtifactFormat: CODE_ZIP
+              OutputArtifacts:
+                - Name: SourceArtifact
+              RunOrder: 1
+        - Name: Review
+          Actions:
+            - Name: ApproveImagePublication
+              ActionTypeId:
+                Category: Approval
+                Owner: AWS
+                Provider: Manual
+                Version: '1'
+              Configuration:
+                ExternalEntityLink: 'https://github.com/hss70/AI4NG_T1_TA_TM/commit/#{SourceVariables.CommitId}'
+                CustomData: 'Review commit #{SourceVariables.CommitId}, including ci-cd/buildspec-container-bath.yml and src/ContainerCode. Approval will run a privileged Docker build and publish the commit tag and latest to Bath ECR.'
+              RunOrder: 1
+        - Name: Build
+          Actions:
+            - Name: PublishClassifier
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: '1'
+              Configuration:
+                ProjectName: !Ref BuildProject
+                EnvironmentVariables: '[{"name":"AI4NG_SOURCE_SHA","value":"#{SourceVariables.CommitId}","type":"PLAINTEXT"}]'
+              InputArtifacts:
+                - Name: SourceArtifact
+              RunOrder: 1
+
+Outputs:
+  PipelineName:
+    Value: !Ref ClassifierPipeline
+  BuildProjectName:
+    Value: !Ref BuildProject
+  BuildLogGroup:
+    Value: !Ref BuildLogs

@@ -1,5 +1,5 @@
 {
-    "Comment": "Benchmark matrix runner for EEG MATLAB Runtime on ECS Fargate",
+    "Comment": "Benchmark MATLAB on the MI Batch queue, using the deployed job definition and private Fargate network.",
     "StartAt": "ValidateInput",
     "States": {
         "ValidateInput": {
@@ -34,6 +34,14 @@
                         {
                             "Variable": "$.configs",
                             "IsPresent": true
+                        },
+                        {
+                            "Variable": "$.resultsBucket",
+                            "StringEquals": "${ResultsBucket}"
+                        },
+                        {
+                            "Variable": "$.maxConcurrency",
+                            "IsPresent": true
                         }
                     ],
                     "Next": "RunBenchmarkMatrix"
@@ -55,114 +63,113 @@
                 "config.$": "$$.Map.Item.Value"
             },
             "Iterator": {
-                "StartAt": "LaunchBenchmarkTask",
+                "StartAt": "PrepareBatchResources",
                 "States": {
-                    "LaunchBenchmarkTask": {
+                    "PrepareBatchResources": {
+                        "Type": "Pass",
+                        "QueryLanguage": "JSONata",
+                        "Output": "{% ( $c := $states.input.config; $v := $number($c.cpu) / 1024; $disk := $exists($c.ephemeralStorageGiB) ? $number($c.ephemeralStorageGiB) : 20; $merge([$states.input, {\"vcpu\": $string($v), \"supported\": ($v in [0.25,0.5,1,2,4,8,16] and $v <= $number('${MaxVcpu}') and $disk = 20)}]) ) %}",
+                        "Next": "CheckBatchResources"
+                    },
+                    "CheckBatchResources": {
+                        "Type": "Choice",
+                        "Choices": [
+                            {
+                                "Variable": "$.supported",
+                                "BooleanEquals": true,
+                                "Next": "SubmitBenchmarkJob"
+                            }
+                        ],
+                        "Default": "UnsupportedBatchResources"
+                    },
+                    "UnsupportedBatchResources": {
+                        "Type": "Fail",
+                        "Error": "UnsupportedBatchResources",
+                        "Cause": "Use ECS CPU units within the deployed Batch vCPU limit and 20 GiB of ephemeral storage."
+                    },
+                    "SubmitBenchmarkJob": {
                         "Type": "Task",
-                        "Resource": "arn:aws:states:::ecs:runTask.sync",
+                        "Resource": "arn:aws:states:::batch:submitJob.sync",
                         "Parameters": {
-                            "LaunchType": "FARGATE",
-                            "Cluster": "${BenchmarkEcsClusterArn}",
-                            "TaskDefinition": "${BenchmarkTaskDefinitionArn}",
-                            "NetworkConfiguration": {
-                                "AwsvpcConfiguration": {
-                                    "Subnets": [
-                                        "${PrivateSubnetId1}",
-                                        "${PrivateSubnetId2}"
-                                    ],
-                                    "SecurityGroups": [
-                                        "${PrivateSG}"
-                                    ],
-                                    "AssignPublicIp": "DISABLED"
-                                }
+                            "JobName.$": "States.Format('ai4ng-benchmark-{}', States.UUID())",
+                            "JobQueue": "${BatchQueue}",
+                            "JobDefinition": "${BatchDefinition}",
+                            "Tags": {
+                                "AI4NGWorkflow": "${WorkflowStack}"
                             },
-                            "Overrides": {
-                                "Cpu.$": "$.config.cpu",
-                                "Memory.$": "$.config.memory",
-                                "EphemeralStorage": {
-                                    "SizeInGiB.$": "$.config.ephemeralStorageGiB"
-                                },
-                                "ContainerOverrides": [
+                            "ContainerOverrides": {
+                                "Environment": [
                                     {
-                                        "Name": "eeg-classifier",
-                                        "Environment": [
-                                            {
-                                                "Name": "BENCHMARK_MODE",
-                                                "Value": "1"
-                                            },
-                                            {
-                                                "Name": "BENCHMARK_ID",
-                                                "Value.$": "$.benchmarkId"
-                                            },
-                                            {
-                                                "Name": "BENCHMARK_LABEL",
-                                                "Value.$": "$.config.label"
-                                            },
-                                            {
-                                                "Name": "BENCHMARK_RUN_NUMBER",
-                                                "Value.$": "States.Format('{}', $.config.runNumber)"
-                                            },
-                                            {
-                                                "Name": "BENCHMARK_OUTPUT_KEY",
-                                                "Value.$": "States.Format('benchmarks/{}/{}/run-{}.json', $.benchmarkId, $.config.label, $.config.runNumber)"
-                                            },
-                                            {
-                                                "Name": "BENCHMARK_TASK_CPU",
-                                                "Value.$": "$.config.cpu"
-                                            },
-                                            {
-                                                "Name": "BENCHMARK_TASK_MEMORY",
-                                                "Value.$": "$.config.memory"
-                                            },
-                                            {
-                                                "Name": "INPUT_FILE",
-                                                "Value.$": "$.inputFile"
-                                            },
-                                            {
-                                                "Name": "USER_ID",
-                                                "Value.$": "$.userId"
-                                            },
-                                            {
-                                                "Name": "SESSION_NAME",
-                                                "Value.$": "$.sessionName"
-                                            },
-                                            {
-                                                "Name": "SESSION_ID",
-                                                "Value.$": "States.JsonToString($.sessionId)"
-                                            },
-                                            {
-                                                "Name": "RESULTS_BUCKET",
-                                                "Value.$": "$.resultsBucket"
-                                            },
-                                            {
-                                                "Name": "PARALLEL_ENABLED",
-                                                "Value.$": "$.config.parallelEnabled"
-                                            },
-                                            {
-                                                "Name": "PARALLEL_WORKERS",
-                                                "Value.$": "$.config.parallelWorkers"
-                                            },
-                                            {
-                                                "Name": "PARALLEL_PROFILE_FILE",
-                                                "Value": ""
-                                            }
-                                        ]
+                                        "Name": "BENCHMARK_MODE",
+                                        "Value": "1"
+                                    },
+                                    {
+                                        "Name": "BENCHMARK_ID",
+                                        "Value.$": "States.Format('{}', $.benchmarkId)"
+                                    },
+                                    {
+                                        "Name": "BENCHMARK_LABEL",
+                                        "Value.$": "States.Format('{}', $.config.label)"
+                                    },
+                                    {
+                                        "Name": "BENCHMARK_RUN_NUMBER",
+                                        "Value.$": "States.Format('{}', $.config.runNumber)"
+                                    },
+                                    {
+                                        "Name": "BENCHMARK_OUTPUT_KEY",
+                                        "Value.$": "States.Format('benchmarks/{}/{}/run-{}.json', $.benchmarkId, $.config.label, $.config.runNumber)"
+                                    },
+                                    {
+                                        "Name": "BENCHMARK_TASK_CPU",
+                                        "Value.$": "States.Format('{}', $.config.cpu)"
+                                    },
+                                    {
+                                        "Name": "BENCHMARK_TASK_MEMORY",
+                                        "Value.$": "States.Format('{}', $.config.memory)"
+                                    },
+                                    {
+                                        "Name": "INPUT_FILE",
+                                        "Value.$": "States.Format('{}', $.inputFile)"
+                                    },
+                                    {
+                                        "Name": "USER_ID",
+                                        "Value.$": "States.Format('{}', $.userId)"
+                                    },
+                                    {
+                                        "Name": "SESSION_NAME",
+                                        "Value.$": "States.Format('{}', $.sessionName)"
+                                    },
+                                    {
+                                        "Name": "SESSION_ID",
+                                        "Value.$": "States.Format('{}', $.sessionId)"
+                                    },
+                                    {
+                                        "Name": "PARALLEL_ENABLED",
+                                        "Value.$": "States.Format('{}', $.config.parallelEnabled)"
+                                    },
+                                    {
+                                        "Name": "PARALLEL_WORKERS",
+                                        "Value.$": "States.Format('{}', $.config.parallelWorkers)"
+                                    },
+                                    {
+                                        "Name": "PARALLEL_PROFILE_FILE",
+                                        "Value": ""
+                                    }
+                                ],
+                                "ResourceRequirements": [
+                                    {
+                                        "Type": "VCPU",
+                                        "Value.$": "$.vcpu"
+                                    },
+                                    {
+                                        "Type": "MEMORY",
+                                        "Value.$": "States.Format('{}', $.config.memory)"
                                     }
                                 ]
                             }
                         },
-                        "ResultPath": "$.ecsResult",
+                        "ResultPath": null,
                         "Next": "CheckBenchmarkArtifact",
-                        "Retry": [
-                            {
-                                "ErrorEquals": [
-                                    "States.ALL"
-                                ],
-                                "IntervalSeconds": 15,
-                                "MaxAttempts": 2,
-                                "BackoffRate": 2
-                            }
-                        ],
                         "Catch": [
                             {
                                 "ErrorEquals": [
@@ -208,12 +215,12 @@
                             "label.$": "$.config.label",
                             "cpu.$": "$.config.cpu",
                             "memory.$": "$.config.memory",
-                            "ephemeralStorageGiB.$": "$.config.ephemeralStorageGiB",
                             "parallelEnabled.$": "$.config.parallelEnabled",
                             "parallelWorkers.$": "$.config.parallelWorkers",
                             "runNumber.$": "$.config.runNumber",
                             "artifactKey.$": "States.Format('benchmarks/{}/{}/run-{}.json', $.benchmarkId, $.config.label, $.config.runNumber)",
-                            "status": "SUCCESS"
+                            "status": "SUCCESS",
+                            "ephemeralStorageGiB": 20
                         },
                         "End": true
                     },
@@ -223,12 +230,12 @@
                             "label.$": "$.config.label",
                             "cpu.$": "$.config.cpu",
                             "memory.$": "$.config.memory",
-                            "ephemeralStorageGiB.$": "$.config.ephemeralStorageGiB",
                             "parallelEnabled.$": "$.config.parallelEnabled",
                             "parallelWorkers.$": "$.config.parallelWorkers",
                             "runNumber.$": "$.config.runNumber",
                             "status": "FAILED",
-                            "error.$": "States.JsonToString($.error)"
+                            "error.$": "States.JsonToString($.error)",
+                            "ephemeralStorageGiB": 20
                         },
                         "End": true
                     }
