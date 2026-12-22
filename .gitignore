@@ -36,3 +36,6 @@ TestData/ContainerTests/container_files
 src/ContainerCode/test_results/
 *.asv
 src/matlab/Code/VAv2_Spec_shaded_DA_plot.asv
+
+# Legacy Firebase credentials are not part of the training component.
+/keys/
