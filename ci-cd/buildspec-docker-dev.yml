@@ -1,0 +1,40 @@
+version: 0.2
+env:
+  shell: bash
+  exported-variables: [IMAGE_DIGEST, IMAGE_REVISION]
+phases:
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR"
+        [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+        [[ "$AI4NG_SOURCE_SHA" == "$CODEBUILD_RESOLVED_SOURCE_VERSION" ]]
+        [[ "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
+        [[ "$ECR_URI" == 748752133403.dkr.ecr.eu-west-2.amazonaws.com/ai4ng-dev-eeg-classifier ]]
+        context=$(mktemp -d)
+        trap 'rm -rf "$context"' EXIT
+        (
+          cd src/ContainerCode
+          for f in Dockerfile download_and_run.sh ClassifierTraining/Standard-10-20-Cap81.locs ClassifierTraining/output/{FBCSP_Training,run_FBCSP_Training.sh}; do
+            test -s "$f" && test ! -L "$f" || exit 1
+            cp --parents "$f" "$context"
+          done
+        )
+        tag="$AI4NG_SOURCE_SHA-$CODEBUILD_BUILD_NUMBER"
+        image="$ECR_URI:$tag"
+        aws ecr get-login-password | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
+        docker build --platform linux/amd64 -t "$image" "$context"
+        docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
+          test -x /app/FBCSP_Training
+          test -s /app/Standard-10-20-Cap81.locs
+          bash -n /app/download_and_run.sh
+          sh -n /app/run_FBCSP_Training.sh
+          aws --version
+          jq --version'
+        docker push "$image"
+        digest=$(aws ecr describe-images --repository-name ai4ng-dev-eeg-classifier --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        export IMAGE_DIGEST="$digest"
+        export IMAGE_REVISION="$AI4NG_SOURCE_SHA"
+        echo "Built $IMAGE_REVISION at $IMAGE_DIGEST. Release manually with Bath SSO."

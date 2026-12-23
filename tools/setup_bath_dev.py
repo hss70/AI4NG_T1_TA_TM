@@ -62,19 +62,6 @@ def stack(name):
     return {p["ParameterKey"]: p["ParameterValue"] for p in item.get("Parameters", [])}
 
 
-def batch_targets():
-    live = aws("cloudformation", "describe-stacks", "--stack-name", APP)["Stacks"][0]
-    outputs = {o["OutputKey"]: o["OutputValue"] for o in live.get("Outputs", [])}
-    result = []
-    for key, param, kind in [("EEGComputeEnvironmentArn", "DevComputeArn", "compute-environment"),
-                             ("EEGJobQueueArn", "DevQueueArn", "job-queue")]:
-        arn = outputs.get(key, "")
-        require(re.fullmatch(f"arn:aws:batch:{REGION}:{ACCOUNT}:{kind}/[A-Za-z0-9_-]+", arn),
-                "Review dev stack output " + key)
-        result.append(param + "=" + arn)
-    return result
-
-
 def deploy(name, path, *params):
     require(name in (CI, APP, FOUNDATION), "Unexpected stack")
     # The packaged SAM template can exceed CloudFormation's inline 51,200 byte limit.
@@ -150,19 +137,21 @@ def main():
         deploy(FOUNDATION, "ci-cd/dev-foundation.yaml", "CreateRepository=" + str(repo).lower(),
                "CreateUpload=" + str(upload).lower())
     if ci is None:
-        # Both Batch statements are absent until StartPipeline is true.
-        prefix = f"arn:aws:batch:{REGION}:{ACCOUNT}:"
-        deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=false",
-               "DevComputeArn=" + prefix + "compute-environment/unused-bootstrap",
-               "DevQueueArn=" + prefix + "job-queue/unused-bootstrap")
+        deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=false", "ProcessingEnabled=false")
     if app is None:
         run("sam", "package", "-t", ".aws-sam/build/template.yaml", "--s3-bucket", BUCKET,
             "--s3-prefix", "bootstrap", "--output-template-file", ".aws-sam/dev.yaml",
             "--profile", "bath", "--region", REGION)
         deploy(APP, ".aws-sam/dev.yaml", "Environment=dev", "UploadRuleState=DISABLED",
                "MiExecutionProfile=parallel-8", "ClassifierImageRef=:latest")
-    deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=true", "DetectChanges=true", *batch_targets())
-    print("Check AI4NG-T1-dev in CodePipeline. Wait for DeployDev and a pinned digest before testing.")
+    pinned = bool(app and re.fullmatch(r"@sha256:[0-9a-f]{64}", app.get("ClassifierImageRef", "")))
+    deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=true", "DetectChanges=true",
+           "ProcessingEnabled=" + str(pinned).lower())
+    print("Check AI4NG-T1Docker-dev. Image releases require Bath SSO.")
+    if pinned:
+        print("Check AI4NG-T1ProcessingUnit-dev DeployDev before testing.")
+    else:
+        print("Release the first image with Release-BathT1Image.ps1 then rerun setup to enable processing.")
 
 
 if __name__ == "__main__":

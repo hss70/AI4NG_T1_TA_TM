@@ -17,11 +17,10 @@ phases:
         set -euo pipefail
         cd "$CODEBUILD_SRC_DIR"
         # Do not hand a new candidate to the old unpatched deploy project during migration.
-        [[ "${T1_DEPLOY_POLICY:-}" == scoped-dev-v2 ]] || { echo "Update AI4NG-T1-CI-dev with setup_bath_dev.py --apply first"; exit 1; }
+        [[ "${T1_DEPLOY_POLICY:-}" == processing-dev-v3 ]] || { echo "Update AI4NG-T1-CI-dev with setup_bath_dev.py --apply first"; exit 1; }
         [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
         [[ "$AI4NG_SOURCE_SHA" == "$CODEBUILD_RESOLVED_SOURCE_VERSION" ]]
         [[ "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
-        [[ "$ECR_URI" == 748752133403.dkr.ecr.eu-west-2.amazonaws.com/ai4ng-dev-eeg-classifier ]]
         [[ "$ARTIFACT_BUCKET" == ai4ng-t1-dev-artifacts-748752133403 ]]
         bash ci-cd/screen.sh
         /tmp/t1sam/bin/python -B ci-cd/test_dev.py
@@ -29,28 +28,6 @@ phases:
         "$sam" validate --lint -t infra/trainingPipelineTemplate.yaml
         "$sam" build -t infra/trainingPipelineTemplate.yaml
         "$sam" package -t .aws-sam/build/template.yaml --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "packages/$AI4NG_SOURCE_SHA" --output-template-file packaged.yaml --no-progressbar
-        context=$(mktemp -d)
-        trap 'rm -rf "$context"' EXIT
-        (
-          cd src/ContainerCode
-          for f in Dockerfile download_and_run.sh ClassifierTraining/Standard-10-20-Cap81.locs ClassifierTraining/output/{FBCSP_Training,run_FBCSP_Training.sh}; do
-            test -s "$f" && test ! -L "$f" || exit 1
-            cp --parents "$f" "$context"
-          done
-        )
-        image="$ECR_URI:$AI4NG_SOURCE_SHA"
-        aws ecr get-login-password | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
-        docker build --platform linux/amd64 -t "$image" "$context"
-        docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
-          test -x /app/FBCSP_Training
-          test -s /app/Standard-10-20-Cap81.locs
-          bash -n /app/download_and_run.sh
-          sh -n /app/run_FBCSP_Training.sh
-          aws --version
-          jq --version'
-        docker push "$image"
-        digest=$(aws ecr describe-images --repository-name ai4ng-dev-eeg-classifier --image-ids "imageTag=$AI4NG_SOURCE_SHA" --query 'imageDetails[0].imageDigest' --output text)
-        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-        jq -n --arg rev "$AI4NG_SOURCE_SHA" --arg image "@$digest" '{revision:$rev,image:$image}' > candidate.json
+        jq -n --arg rev "$AI4NG_SOURCE_SHA" '{revision:$rev}' > candidate.json
 artifacts:
   files: [packaged.yaml, candidate.json]

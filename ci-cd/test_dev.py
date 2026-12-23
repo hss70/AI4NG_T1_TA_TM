@@ -49,8 +49,8 @@ class DevTests(unittest.TestCase):
             matches = [s["Resource"] for s in flat if op in s["Action"]]
             self.assertEqual(len(matches), 1)
             return matches[0]
-        self.assertEqual(targets("batch:UpdateComputeEnvironment"), "DevComputeArn")
-        self.assertEqual(targets("batch:UpdateJobQueue"), "DevQueueArn")
+        for op in ("batch:RegisterJobDefinition", "batch:DeregisterJobDefinition", "batch:UpdateComputeEnvironment", "batch:UpdateJobQueue", "ecs-tasks.amazonaws.com"):
+            self.assertNotIn(op, json.dumps(flat))
         for op, count in [("sns:GetTopicAttributes", 2), ("logs:ListTagsForResource", 9),
                           ("dynamodb:UpdateTable", 3), ("iam:TagRole", 9)]:
             self.assertEqual(len(targets(op)), count)
@@ -60,17 +60,19 @@ class DevTests(unittest.TestCase):
             if s["Resource"] == "*":
                 self.assertTrue(all(":Describe" in op for op in s["Action"]))
 
-    def test_batch_arns(self):
-        prefix = "arn:aws:batch:eu-west-2:748752133403:"
-        outputs = [{"OutputKey": "EEGComputeEnvironmentArn", "OutputValue": prefix+"compute-environment/ce"},
-                   {"OutputKey": "EEGJobQueueArn", "OutputValue": prefix+"job-queue/q"}]
-        with patch.object(setup, "aws", return_value={"Stacks":[{"Outputs":outputs}]}):
-            self.assertEqual(setup.batch_targets(), ["DevComputeArn="+outputs[0]["OutputValue"],
-                                                     "DevQueueArn="+outputs[1]["OutputValue"]])
-            for invalid in ["*", prefix+"compute-environment/*", "arn:aws:batch:eu-west-2:111111111111:compute-environment/ce"]:
-                outputs[0]["OutputValue"] = invalid
-                with self.assertRaises(SystemExit):
-                    setup.batch_targets()
+    def test_split(self):
+        self.assertEqual(resources["Pipeline"]["Condition"], "Processing")
+        self.assertEqual(resources["DockerPipeline"]["Condition"], "StartPipeline")
+        for name in ("Pipeline","DockerPipeline"):
+            props = resources[name]["Properties"]
+            self.assertEqual(props["Stages"][0]["Actions"][0]["Configuration"]["DetectChanges"], "false")
+            self.assertIn("uni-dev", str(props["Triggers"]))
+            self.assertEqual("src/ContainerCode/**" in str(props["Triggers"]), name=="DockerPipeline")
+        self.assertEqual(len(resources["DockerPipeline"]["Properties"]["Stages"]), 2)
+        self.assertNotIn("cloudformation:",str(resources["DockerRole"]))
+        self.assertNotIn("ecr:PutImage",str(resources["BuildRole"]))
+        self.assertNotIn("docker build",(HERE/"buildspec-dev.yml").read_text())
+        self.assertIn("ProcessingEnabled=false",Path(setup.__file__).read_text())
 
     def test_preflight(self):
         net = {"NetworkStack-PrivateSG": "sg", "NetworkStack-PrivateSubnetIds": "a,b"}
@@ -113,8 +115,7 @@ class DevTests(unittest.TestCase):
             setup.deploy(setup.CI, "ci-cd/dev-bath.yaml", "EnablePipeline=false")
             self.assertNotIn("--s3-bucket", run.call_args.args)
 
-    @patch.object(setup, "batch_targets", return_value=["DevComputeArn=ce","DevQueueArn=q"])
-    def test_bootstrap_order(self, targets):
+    def test_bootstrap_order(self):
         with patch.object(setup, 'aws', side_effect=[{"Account": setup.ACCOUNT}, {"Exports": []}]), \
              patch.object(setup, 'connection', return_value='ConnectionArn=example'), \
              patch.object(setup, 'prerequisites', return_value=(True,True)), \
@@ -127,23 +128,29 @@ class DevTests(unittest.TestCase):
             self.assertIn('EnablePipeline=false',create.call_args_list[1].args)
             self.assertIn('DetectChanges=true',create.call_args_list[-1].args)
 
-    def simulate(self, account=setup.ACCOUNT, rev=sha, image='@sha256:'+'b'*64, env='dev', role=None):
+    def simulate(self, account=setup.ACCOUNT, rev=sha, image='@sha256:'+'b'*64, env='dev', role=None, resource="AWS::Lambda::Function", empty=False):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp)
-            (p/'candidate.json').write_text(json.dumps(dict(revision=rev,image=image)))
+            (p/'candidate.json').write_text(json.dumps(dict(revision=rev,image=":latest")))
             fake = """aws() {
               case "$1 $2" in
                 'sts get-caller-identity') echo "$ACCOUNT" ;;
                 'cloudformation describe-stacks') echo "$STACK" ;;
-                'cloudformation deploy') echo "$*" > invoked ;;
+                's3 cp') : ;;
+                'cloudformation create-change-set') echo "$*" > request; echo test-plan ;;
+                'cloudformation wait') if [[ "$3" == change-set-create-complete && "$EMPTY" == True ]]; then return 1; fi ;;
+                'cloudformation describe-change-set') if [[ "$EMPTY" == True ]]; then echo "No updates are to be performed"; else echo "$PLAN"; fi ;;
+                'cloudformation execute-change-set') cat request > invoked ;;
+                'cloudformation delete-change-set') echo empty > invoked ;;
                 *) exit 9 ;;
               esac
             }
 """
-            stack=dict(RoleARN=role,StackStatus="UPDATE_COMPLETE",Tags=[dict(Key="Environment",Value=env),dict(Key="T1DevSetup",Value="v1"),dict(Key="Project",Value="AI4NG")],Parameters=[dict(ParameterKey="Environment",ParameterValue=env)])
+            stack=dict(RoleARN=role,StackStatus="UPDATE_COMPLETE",Tags=[dict(Key="Environment",Value=env),dict(Key="T1DevSetup",Value="v1"),dict(Key="Project",Value="AI4NG")],Parameters=[dict(ParameterKey="Environment",ParameterValue=env),dict(ParameterKey="UploadRuleState",ParameterValue="DISABLED"),dict(ParameterKey="ClassifierImageRef",ParameterValue=image)])
+            plan=dict(StackName=setup.APP,ExecutionStatus="AVAILABLE",Parameters=[dict(ParameterKey="ClassifierImageRef",UsePreviousValue=True)],Changes=[dict(ResourceChange=dict(ResourceType=resource,LogicalResourceId="Example"))])
             result=subprocess.run(['bash','-c', fake+deploy],cwd=p,capture_output=True,
                 env=dict(os.environ, AWS_DEFAULT_REGION=setup.REGION, ACCOUNT=account,
-                         STACK=json.dumps(stack), ARTIFACT_BUCKET=setup.BUCKET, AI4NG_SOURCE_SHA=sha))
+                         PLAN=json.dumps(plan), EMPTY=str(empty), CODEBUILD_BUILD_NUMBER="12", STACK=json.dumps(stack), ARTIFACT_BUCKET=setup.BUCKET, AI4NG_SOURCE_SHA=sha))
             if result.returncode:
                 self.assertFalse((p/'invoked').exists())
                 return None
@@ -151,9 +158,11 @@ class DevTests(unittest.TestCase):
 
     def test_allowed(self):
         args=self.simulate()
-        for flag in ['--tags Environment=dev T1DevSetup=v1 Project=AI4NG', '--stack-name AI4NG-T1-Training-dev', 'Environment=dev', 'UploadRuleState=DISABLED',
-                     'ClassifierImageRef=@sha256:'+'b'*64]:
-            self.assertIn(flag,args)
+        self.assertIn('--stack-name AI4NG-T1-Training-dev',args)
+        self.assertIn('"ParameterKey":"ClassifierImageRef","UsePreviousValue":true',args)
+        self.assertIn('T1DevSetup',args)
+        self.assertEqual(self.simulate(empty=True).strip(),"empty")
+        self.assertIsNone(self.simulate(resource="AWS::Batch::JobDefinition"))
 
     def test_rejected(self):
         for kwargs in [dict(account='wrong'),dict(rev='0'*40),dict(image=':latest'),dict(env='prod'),dict(role='unexpected')]:
@@ -161,7 +170,8 @@ class DevTests(unittest.TestCase):
                 self.assertIsNone(self.simulate(**kwargs))
 
     def test_shell(self):
-        for phase in yaml.safe_load((HERE/'buildspec-dev.yml').read_text())["phases"].values():
+        for file in ('buildspec-dev.yml','buildspec-docker-dev.yml'):
+          for phase in yaml.safe_load((HERE/file).read_text())["phases"].values():
             subprocess.run(['bash','-n'],input='\n'.join(phase['commands']),text=True,check=True)
 
 

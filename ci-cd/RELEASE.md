@@ -17,7 +17,7 @@ git pull --ff-only origin uni-dev
 aws sso login --profile bath
 python tools/setup_bath_dev.py
 python tools/setup_bath_dev.py --apply
-aws codepipeline get-pipeline-state --name AI4NG-T1-dev --profile bath --region eu-west-2 --query "stageStates[].[stageName,latestExecution.status]" --output table
+aws codepipeline get-pipeline-state --name AI4NG-T1Docker-dev --profile bath --region eu-west-2 --query "stageStates[].[stageName,latestExecution.status]" --output table
 ```
 
 The setup reads the GitHub connection from AI4NG-T1Docker-prod. If the account
@@ -31,25 +31,26 @@ pinned image. Use synthetic sessions only. No production resource is required
 as a fallback for missing dev data. MVEP requires the separate
 ai4ng-dev-mvep-training Lambda.
 
-Each push to uni-dev queues a release. The build runs synthetic tests, validates
-SAM, packages the Lambda and workflow artifacts, and smoke-tests the image.
-The deploy project checks the account, stack ownership, revision and digest.
-It passes the existing stack tags into CloudFormation and automatically applies
-the change set, including infrastructure updates within the dev role's scope.
-The role has permissions for named T1 dev resources and the Batch environment
-and queue ARNs read from the dev stack outputs. It cannot edit IAM policies or
-create roles. Rerun setup after changes to CI, role scope or Batch physical IDs.
-The first build on the previous CI definition stops before deployment until
-setup updates the project. The PowerShell bootstrap retries a failed execution.
-If the stack is in UPDATE_ROLLBACK_FAILED, inspect recent events and continue
-rollback under the Bath profile without skipping resources. Wait for
-UPDATE_ROLLBACK_COMPLETE before rerunning setup. Dev
-uses parallel-8 on the shared Bath network. Check Batch capacity and Fargate
-quotas before running benchmarks alongside a study.
+The split replaces AI4NG-T1-dev. Save any required legacy execution records
+before migrating. Check that no release or rollback is in progress. For a
+failed rollback, review the denied resources, continue rollback with an
+authorised Bath session and wait for UPDATE_ROLLBACK_COMPLETE. Never skip
+resources as part of setup. A build on the old CI definition stops before
+deploying because it lacks the processing-dev-v3 marker.
 
-To pause new runs, update the CI stack with DetectChanges=false. Review any
-queued executions separately. To roll back a routine dev release, revert the
-change on uni-dev and verify the new DeployDev execution.
+* AI4NG-T1Docker-dev watches src/ContainerCode and the Docker buildspec. It
+  builds, smoke-tests and pushes a candidate to dev ECR. No stack update runs.
+  In AI4NG-Deployment on uni-dev, use Release-BathT1Image.ps1 to preview
+  the digest and explicitly release the reviewed execution under Bath SSO.
+  Rerun setup after the first pin to create the processing pipeline.
+* AI4NG-T1ProcessingUnit-dev watches Lambda, infra and screening paths.
+  It packages SAM, preserves live parameters including the pinned digest,
+  and reviews the change set before executing. Batch resources and their
+  job and task roles require separate infrastructure review. Revert a routine
+  processing change on uni-dev and verify DeployDev to roll back.
+* CI template changes require setup again. DetectChanges=false removes
+  both push triggers. Inspect queued releases separately. Initial setup uses
+  parallel-8. Verify available Fargate capacity before synthetic tests.
 
 ## Before merging
 
