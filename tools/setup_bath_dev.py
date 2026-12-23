@@ -150,7 +150,11 @@ def main():
         deploy(FOUNDATION, "ci-cd/dev-foundation.yaml", "CreateRepository=" + str(repo).lower(),
                "CreateUpload=" + str(upload).lower())
     if ci is None:
-        deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=false")
+        # Both Batch statements are absent until StartPipeline is true.
+        prefix = f"arn:aws:batch:{REGION}:{ACCOUNT}:"
+        deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=false",
+               "DevComputeArn=" + prefix + "compute-environment/unused-bootstrap",
+               "DevQueueArn=" + prefix + "job-queue/unused-bootstrap")
     if app is None:
         run("sam", "package", "-t", ".aws-sam/build/template.yaml", "--s3-bucket", BUCKET,
             "--s3-prefix", "bootstrap", "--output-template-file", ".aws-sam/dev.yaml",

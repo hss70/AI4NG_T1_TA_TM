@@ -6,12 +6,10 @@ Parameters:
     AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[a-zA-Z0-9-]+$'
   DevComputeArn:
     Type: String
-    Default: ''
-    AllowedPattern: '^$|^arn:aws:batch:eu-west-2:748752133403:compute-environment/[a-zA-Z0-9_-]+$'
+    AllowedPattern: '^arn:aws:batch:eu-west-2:748752133403:compute-environment/[a-zA-Z0-9_-]+$'
   DevQueueArn:
     Type: String
-    Default: ''
-    AllowedPattern: '^$|^arn:aws:batch:eu-west-2:748752133403:job-queue/[a-zA-Z0-9_-]+$'
+    AllowedPattern: '^arn:aws:batch:eu-west-2:748752133403:job-queue/[a-zA-Z0-9_-]+$'
   EnablePipeline:
     Type: String
     AllowedValues: ['true', 'false']
