@@ -37,10 +37,40 @@ class DevTests(unittest.TestCase):
 
     def test_template_summary_permission(self):
         statements = resources["DeployRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
-        allowed = [s for s in statements if "cloudformation:GetTemplateSummary" in s["Action"]]
+        allowed = [s for s in statements if isinstance(s, dict) and "cloudformation:GetTemplateSummary" in s["Action"]]
         self.assertEqual(len(allowed), 1)
         self.assertEqual(allowed[0]["Resource"],
                          "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/AI4NG-T1-Training-dev/*")
+
+    def test_dev_resources(self):
+        rules = resources["DeployRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        flat = [s if isinstance(s, dict) else s[1] for s in rules]
+        def targets(op):
+            matches = [s["Resource"] for s in flat if op in s["Action"]]
+            self.assertEqual(len(matches), 1)
+            return matches[0]
+        self.assertEqual(targets("batch:UpdateComputeEnvironment"), "DevComputeArn")
+        self.assertEqual(targets("batch:UpdateJobQueue"), "DevQueueArn")
+        for op, count in [("sns:GetTopicAttributes", 2), ("logs:ListTagsForResource", 9),
+                          ("dynamodb:UpdateTable", 3), ("iam:TagRole", 9)]:
+            self.assertEqual(len(targets(op)), count)
+            self.assertTrue(all("ai4ng-dev-" in arn for arn in targets(op)))
+        for s in flat:
+            self.assertTrue(s["Resource"])
+            if s["Resource"] == "*":
+                self.assertTrue(all(":Describe" in op for op in s["Action"]))
+
+    def test_batch_arns(self):
+        prefix = "arn:aws:batch:eu-west-2:748752133403:"
+        outputs = [{"OutputKey": "EEGComputeEnvironmentArn", "OutputValue": prefix+"compute-environment/ce"},
+                   {"OutputKey": "EEGJobQueueArn", "OutputValue": prefix+"job-queue/q"}]
+        with patch.object(setup, "aws", return_value={"Stacks":[{"Outputs":outputs}]}):
+            self.assertEqual(setup.batch_targets(), ["DevComputeArn="+outputs[0]["OutputValue"],
+                                                     "DevQueueArn="+outputs[1]["OutputValue"]])
+            for invalid in ["*", prefix+"compute-environment/*", "arn:aws:batch:eu-west-2:111111111111:compute-environment/ce"]:
+                outputs[0]["OutputValue"] = invalid
+                with self.assertRaises(SystemExit):
+                    setup.batch_targets()
 
     def test_preflight(self):
         net = {"NetworkStack-PrivateSG": "sg", "NetworkStack-PrivateSubnetIds": "a,b"}
@@ -83,7 +113,8 @@ class DevTests(unittest.TestCase):
             setup.deploy(setup.CI, "ci-cd/dev-bath.yaml", "EnablePipeline=false")
             self.assertNotIn("--s3-bucket", run.call_args.args)
 
-    def test_bootstrap_order(self):
+    @patch.object(setup, "batch_targets", return_value=["DevComputeArn=ce","DevQueueArn=q"])
+    def test_bootstrap_order(self, targets):
         with patch.object(setup, 'aws', side_effect=[{"Account": setup.ACCOUNT}, {"Exports": []}]), \
              patch.object(setup, 'connection', return_value='ConnectionArn=example'), \
              patch.object(setup, 'prerequisites', return_value=(True,True)), \
@@ -109,7 +140,7 @@ class DevTests(unittest.TestCase):
               esac
             }
 """
-            stack=dict(RoleARN=role,StackStatus="UPDATE_COMPLETE",Parameters=[dict(ParameterKey="Environment",ParameterValue=env)])
+            stack=dict(RoleARN=role,StackStatus="UPDATE_COMPLETE",Tags=[dict(Key="Environment",Value=env),dict(Key="T1DevSetup",Value="v1"),dict(Key="Project",Value="AI4NG")],Parameters=[dict(ParameterKey="Environment",ParameterValue=env)])
             result=subprocess.run(['bash','-c', fake+deploy],cwd=p,capture_output=True,
                 env=dict(os.environ, AWS_DEFAULT_REGION=setup.REGION, ACCOUNT=account,
                          STACK=json.dumps(stack), ARTIFACT_BUCKET=setup.BUCKET, AI4NG_SOURCE_SHA=sha))
@@ -120,7 +151,7 @@ class DevTests(unittest.TestCase):
 
     def test_allowed(self):
         args=self.simulate()
-        for flag in ['--stack-name AI4NG-T1-Training-dev', 'Environment=dev', 'UploadRuleState=DISABLED',
+        for flag in ['--tags Environment=dev T1DevSetup=v1 Project=AI4NG', '--stack-name AI4NG-T1-Training-dev', 'Environment=dev', 'UploadRuleState=DISABLED',
                      'ClassifierImageRef=@sha256:'+'b'*64]:
             self.assertIn(flag,args)
 

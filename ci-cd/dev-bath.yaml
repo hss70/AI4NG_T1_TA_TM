@@ -4,6 +4,14 @@ Parameters:
   ConnectionArn:
     Type: String
     AllowedPattern: '^arn:aws:(codeconnections|codestar-connections):eu-west-2:748752133403:connection/[a-zA-Z0-9-]+$'
+  DevComputeArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws:batch:eu-west-2:748752133403:compute-environment/[a-zA-Z0-9_-]+$'
+  DevQueueArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws:batch:eu-west-2:748752133403:job-queue/[a-zA-Z0-9_-]+$'
   EnablePipeline:
     Type: String
     AllowedValues: ['true', 'false']
@@ -126,6 +134,8 @@ Resources:
         ComputeType: BUILD_GENERAL1_MEDIUM
         PrivilegedMode: true
         EnvironmentVariables:
+          - Name: T1_DEPLOY_POLICY
+            Value: scoped-dev-v2
           - Name: ARTIFACT_BUCKET
             Value: !Ref Artifacts
           - Name: ECR_URI
@@ -184,7 +194,7 @@ Resources:
                 Action: cloudformation:CreateChangeSet
                 Resource: !Sub arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
               - Effect: Allow
-                Action: [lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:GetPolicy, lambda:ListTags, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration]
+                Action: [lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:GetPolicy, lambda:ListTags, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration, lambda:TagResource, lambda:UntagResource]
                 Resource:
                   - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-s3-event-processor
                   - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-session-router
@@ -194,7 +204,7 @@ Resources:
                   - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ai4ng-dev-admin-retrigger
 
               - Effect: Allow
-                Action: [states:DescribeStateMachine, states:UpdateStateMachine, states:ListTagsForResource]
+                Action: [states:DescribeStateMachine, states:UpdateStateMachine, states:ListTagsForResource, states:TagResource, states:UntagResource]
                 Resource:
                   - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:ai4ng-dev-eeg-processing-state-machine
                   - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:ai4ng-dev-benchmark-state-machine
@@ -204,7 +214,7 @@ Resources:
                   - !Sub arn:aws:batch:${AWS::Region}:${AWS::AccountId}:job-definition/ai4ng-dev-t1-classifier
                   - !Sub arn:aws:batch:${AWS::Region}:${AWS::AccountId}:job-definition/ai4ng-dev-t1-classifier:*
               - Effect: Allow
-                Action: batch:DescribeJobDefinitions
+                Action: [batch:DescribeJobDefinitions, batch:DescribeJobQueues, batch:DescribeComputeEnvironments, logs:DescribeLogGroups]
                 Resource: '*'
               - Effect: Allow
                 Action: iam:PassRole
@@ -218,6 +228,86 @@ Resources:
                 Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/UOB_Service_ai4ng-dev-stepfunction-execution-role
                 Condition:
                   StringEquals: {iam:PassedToService: states.amazonaws.com}
+              - Effect: Allow
+                Action: [logs:ListTagsForResource, logs:TagResource, logs:UntagResource, logs:ListTagsLogGroup, logs:TagLogGroup, logs:UntagLogGroup, logs:PutRetentionPolicy, logs:DeleteRetentionPolicy]
+                Resource:
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/lambda/ai4ng-dev-s3-event-processor
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/lambda/ai4ng-dev-session-router
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/lambda/ai4ng-dev-manifest-processor
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/lambda/ai4ng-dev-classifier-processor
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/lambda/ai4ng-dev-results-metadata
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/lambda/ai4ng-dev-admin-retrigger
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/ecs/ai4ng-dev-eeg-classifier
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/stepfunctions/ai4ng-dev-processing-state-machine
+                  - arn:aws:logs:eu-west-2:748752133403:log-group:/aws/stepfunctions/ai4ng-dev-benchmark-state-machine
+              - Effect: Allow
+                Action: [sns:GetTopicAttributes, sns:SetTopicAttributes, sns:ListTagsForResource, sns:TagResource, sns:UntagResource]
+                Resource:
+                  - arn:aws:sns:eu-west-2:748752133403:ai4ng-dev-eeg-processing-notifications
+                  - arn:aws:sns:eu-west-2:748752133403:ai4ng-dev-eeg-classifier-ready
+              - Effect: Allow
+                Action: [dynamodb:DescribeTable, dynamodb:DescribeTimeToLive, dynamodb:DescribeContinuousBackups, dynamodb:ListTagsOfResource, dynamodb:TagResource, dynamodb:UntagResource, dynamodb:UpdateTable, dynamodb:UpdateTimeToLive, dynamodb:UpdateContinuousBackups]
+                Resource:
+                  - arn:aws:dynamodb:eu-west-2:748752133403:table/ai4ng-dev-eeg-processing-status
+                  - arn:aws:dynamodb:eu-west-2:748752133403:table/ai4ng-dev-fbcsp-classifier-parameters
+                  - arn:aws:dynamodb:eu-west-2:748752133403:table/ai4ng-dev-fbcsp-session-files
+              - Effect: Allow
+                Action: [s3:GetBucketTagging, s3:PutBucketTagging, s3:GetBucketVersioning, s3:GetEncryptionConfiguration, s3:GetBucketPublicAccessBlock, s3:GetLifecycleConfiguration, s3:GetBucketPolicy, s3:GetBucketNotification, s3:GetBucketOwnershipControls, s3:PutLifecycleConfiguration, s3:PutBucketVersioning]
+                Resource:
+                  - arn:aws:s3:::ai4ng-dev-eeg-results-748752133403
+              - Effect: Allow
+                Action: [events:DescribeRule, events:ListTargetsByRule, events:ListTagsForResource, events:TagResource, events:UntagResource, events:PutRule, events:PutTargets, events:RemoveTargets]
+                Resource:
+                  - arn:aws:events:eu-west-2:748752133403:rule/ai4ng-dev-eeg-upload-event-rule
+              - Effect: Allow
+                Action: [cloudwatch:DescribeAlarms, cloudwatch:PutMetricAlarm, cloudwatch:ListTagsForResource, cloudwatch:TagResource, cloudwatch:UntagResource]
+                Resource:
+                  - arn:aws:cloudwatch:eu-west-2:748752133403:alarm:ai4ng-dev-stepfunction-failures
+                  - arn:aws:cloudwatch:eu-west-2:748752133403:alarm:ai4ng-dev-training-timeouts
+                  - arn:aws:cloudwatch:eu-west-2:748752133403:alarm:ai4ng-dev-lambda-errors
+                  - arn:aws:cloudwatch:eu-west-2:748752133403:alarm:ai4ng-dev-benchmark-stepfunction-failures
+              - Effect: Allow
+                Action: [iam:GetRole, iam:GetRolePolicy, iam:ListRoleTags, iam:ListRolePolicies, iam:ListAttachedRolePolicies, iam:TagRole, iam:UntagRole]
+                Resource:
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-s3-event-processor-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-session-router-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-manifest-processor-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-classifier-processor-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-results-metadata-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-admin-retrigger-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-ecs-task-execution-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-batch-job-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-stepfunction-execution-role
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-s3-event-processor-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-session-router-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-manifest-processor-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-classifier-processor-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-results-metadata-role
+                  - arn:aws:iam::748752133403:role/UOB_Service_ai4ng-dev-admin-retrigger-role
+                Condition:
+                  StringEquals: {iam:PassedToService: lambda.amazonaws.com}
+
+              - Effect: Allow
+                Action: [cloudwatch:GetDashboard, cloudwatch:PutDashboard]
+                Resource: arn:aws:cloudwatch::748752133403:dashboard/ai4ng-dev-eeg-processing-pipeline
+              - Effect: Allow
+                Action: [lambda:AddPermission, lambda:RemovePermission]
+                Resource: arn:aws:lambda:eu-west-2:748752133403:function:ai4ng-dev-s3-event-processor
+              - !If
+                - StartPipeline
+                - Effect: Allow
+                  Action: [batch:UpdateComputeEnvironment, batch:TagResource, batch:UntagResource, batch:ListTagsForResource]
+                  Resource: !Ref DevComputeArn
+                - !Ref AWS::NoValue
+              - !If
+                - StartPipeline
+                - Effect: Allow
+                  Action: [batch:UpdateJobQueue, batch:TagResource, batch:UntagResource, batch:ListTagsForResource]
+                  Resource: !Ref DevQueueArn
+                - !Ref AWS::NoValue
 
   Deploy:
     Type: AWS::CodeBuild::Project
@@ -257,9 +347,13 @@ Resources:
                   image=$(jq -er .image candidate.json)
                   [[ "$image" =~ ^@sha256:[0-9a-f]{64}$ ]]
                   stack=AI4NG-T1-Training-dev
-                  aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0]' --output json |
+                  live=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0]' --output json)
+                  jq -e 'any(.Tags[]; .Key=="T1DevSetup" and .Value=="v1") and any(.Tags[]; .Key=="Environment" and .Value=="dev")' <<< "$live" >/dev/null
+                  mapfile -t tags < <(jq -r '.Tags[] | "\(.Key)=\(.Value)"' <<< "$live")
+                  [[ ${#tags[@]} -eq $(jq '.Tags | length' <<< "$live") ]]
+                  echo "$live" |
                     jq -e '(.RoleARN == null) and (.StackStatus == "CREATE_COMPLETE" or .StackStatus == "UPDATE_COMPLETE" or .StackStatus == "UPDATE_ROLLBACK_COMPLETE") and any(.Parameters[]; .ParameterKey == "Environment" and .ParameterValue == "dev")' >/dev/null
-                  aws cloudformation deploy --stack-name "$stack" --template-file packaged.yaml --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "templates/$AI4NG_SOURCE_SHA" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset --parameter-overrides Environment=dev UploadRuleState=DISABLED ClassifierImageRef="$image"
+                  aws cloudformation deploy --stack-name "$stack" --template-file packaged.yaml --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "templates/$AI4NG_SOURCE_SHA" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset --tags "${tags[@]}" --parameter-overrides Environment=dev UploadRuleState=DISABLED ClassifierImageRef="$image"
                   echo "Dev deployment complete for $AI4NG_SOURCE_SHA using $image"
   Pipeline:
     Condition: StartPipeline

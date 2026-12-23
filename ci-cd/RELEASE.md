@@ -33,10 +33,17 @@ ai4ng-dev-mvep-training Lambda.
 
 Each push to uni-dev queues a release. The build runs synthetic tests, validates
 SAM, packages the Lambda and workflow artifacts, and smoke-tests the image.
-The deploy project checks the account, stack, revision and digest, then updates
-the dev stack. Its role cannot change IAM policies or create new runtime roles.
-Run the setup again for reviewed CI changes. Structural changes to existing
-runtime infrastructure require a separate reviewed dev stack update. Dev
+The deploy project checks the account, stack ownership, revision and digest.
+It passes the existing stack tags into CloudFormation and automatically applies
+the change set, including infrastructure updates within the dev role's scope.
+The role has permissions for named T1 dev resources and the Batch environment
+and queue ARNs read from the dev stack outputs. It cannot edit IAM policies or
+create roles. Rerun setup after changes to CI, role scope or Batch physical IDs.
+The first build on the previous CI definition stops before deployment until
+setup updates the project. The PowerShell bootstrap retries a failed execution.
+If the stack is in UPDATE_ROLLBACK_FAILED, inspect recent events and continue
+rollback under the Bath profile without skipping resources. Wait for
+UPDATE_ROLLBACK_COMPLETE before rerunning setup. Dev
 uses parallel-8 on the shared Bath network. Check Batch capacity and Fargate
 quotas before running benchmarks alongside a study.
 

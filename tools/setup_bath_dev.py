@@ -56,10 +56,23 @@ def stack(name):
         sys.exit(r.stderr)
     item = json.loads(r.stdout)["Stacks"][0]
     require(item["StackStatus"] in ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE")
-            and not item.get("RoleARN"), f"Review stack status and service role for {name}")
+            and not item.get("RoleARN"), f"Review {name}: {item['StackStatus']}, role={item.get('RoleARN')}")
     require(any(t["Key"] == "T1DevSetup" and t["Value"] == "v1" for t in item.get("Tags", [])),
             f"Existing stack {name} was not provisioned by this setup. Review before adopting.")
     return {p["ParameterKey"]: p["ParameterValue"] for p in item.get("Parameters", [])}
+
+
+def batch_targets():
+    live = aws("cloudformation", "describe-stacks", "--stack-name", APP)["Stacks"][0]
+    outputs = {o["OutputKey"]: o["OutputValue"] for o in live.get("Outputs", [])}
+    result = []
+    for key, param, kind in [("EEGComputeEnvironmentArn", "DevComputeArn", "compute-environment"),
+                             ("EEGJobQueueArn", "DevQueueArn", "job-queue")]:
+        arn = outputs.get(key, "")
+        require(re.fullmatch(f"arn:aws:batch:{REGION}:{ACCOUNT}:{kind}/[A-Za-z0-9_-]+", arn),
+                "Review dev stack output " + key)
+        result.append(param + "=" + arn)
+    return result
 
 
 def deploy(name, path, *params):
@@ -144,7 +157,7 @@ def main():
             "--profile", "bath", "--region", REGION)
         deploy(APP, ".aws-sam/dev.yaml", "Environment=dev", "UploadRuleState=DISABLED",
                "MiExecutionProfile=parallel-8", "ClassifierImageRef=:latest")
-    deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=true", "DetectChanges=true")
+    deploy(CI, "ci-cd/dev-bath.yaml", conn, "EnablePipeline=true", "DetectChanges=true", *batch_targets())
     print("Check AI4NG-T1-dev in CodePipeline. Wait for DeployDev and a pinned digest before testing.")
 
 

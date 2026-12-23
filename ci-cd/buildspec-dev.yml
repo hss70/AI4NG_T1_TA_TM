@@ -16,6 +16,8 @@ phases:
       - |
         set -euo pipefail
         cd "$CODEBUILD_SRC_DIR"
+        # Do not hand a new candidate to the old unpatched deploy project during migration.
+        [[ "${T1_DEPLOY_POLICY:-}" == scoped-dev-v2 ]] || { echo "Update AI4NG-T1-CI-dev with setup_bath_dev.py --apply first"; exit 1; }
         [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
         [[ "$AI4NG_SOURCE_SHA" == "$CODEBUILD_RESOLVED_SOURCE_VERSION" ]]
         [[ "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
