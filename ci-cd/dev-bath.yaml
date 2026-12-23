@@ -144,7 +144,7 @@ Resources:
             Value: !Ref Artifacts
       Source:
         Type: CODEPIPELINE
-        BuildSpec: ci-cd/buildspec-dev.yml
+        BuildSpec: ci-cd/buildspec-processing-dev.yml
   DockerLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -378,11 +378,13 @@ Resources:
           version: 0.2
           env:
             shell: bash
+            exported-variables: [T1_RESULT, T1_PLAN]
           phases:
             build:
               commands:
                 - |
                   set -euo pipefail
+                  export T1_RESULT=INCOMPLETE T1_PLAN=NONE
                   [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
                   [[ "$ARTIFACT_BUCKET" == ai4ng-t1-dev-artifacts-748752133403 ]]
                   [[ "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$(jq -er .revision candidate.json)" == "$AI4NG_SOURCE_SHA" ]]
@@ -404,6 +406,7 @@ Resources:
                     echo "$reason"
                     [[ "$reason" == *"didn't contain changes"* || "$reason" == *"No updates are to be performed"* ]] || exit 1
                     aws cloudformation delete-change-set "${cf[@]}"
+                    export T1_RESULT=UNCHANGED
                     exit 0
                   fi
                   changes=$(aws cloudformation describe-change-set "${cf[@]}" --output json)
@@ -416,8 +419,14 @@ Resources:
                     echo "Review $plan manually. Batch changes require a separate Bath release."
                     exit 1
                   fi
+                  if jq -e 'any(.Changes[].ResourceChange; .ResourceType=="AWS::StepFunctions::StateMachine" or .LogicalResourceId=="EEGStepFunctionRole")' <<< "$changes" >/dev/null; then
+                    export T1_RESULT=REVIEW T1_PLAN="$plan"
+                    echo "Step Functions requires manual Bath SSO review of $plan. No changes executed."
+                    exit 0
+                  fi
                   aws cloudformation execute-change-set "${cf[@]}"
                   aws cloudformation wait stack-update-complete --stack-name "$stack"
+                  export T1_RESULT=DEPLOYED
                   echo "Processing deployment complete for $AI4NG_SOURCE_SHA retaining $image"
   Pipeline:
     Condition: Processing
@@ -437,7 +446,7 @@ Resources:
               Push:
                 - Branches: {Includes: [uni-dev]}
                   FilePaths:
-                    Includes: ['src/lambdas/**', 'infra/**', 'ci-cd/buildspec-dev.yml', 'ci-cd/screen.sh', 'ci-cd/check_workflows.py']
+                    Includes: ['src/lambdas/**', 'infra/**', 'ci-cd/buildspec-processing-dev.yml', 'ci-cd/screen.sh', 'ci-cd/check_workflows.py']
         - !Ref AWS::NoValue
       Stages:
         - Name: Source
@@ -464,6 +473,7 @@ Resources:
         - Name: DeployDev
           Actions:
             - Name: UpdateDev
+              Namespace: ProcessingResult
               ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: '1'}
               Configuration:
                 ProjectName: !Ref Deploy

@@ -86,3 +86,7 @@ exact change set and approve activation separately. Smoke-test with a
 synthetic account. If checks fail, stop promotion and restore the prior
 reviewed template, Lambda artifacts and digest via a reviewed change set.
 Reverting Git alone does not restore a running stack.
+
+### Bath Step Functions boundary
+
+Use buildspec-processing-dev.yml for split processing. The older buildspec-dev.yml is retained for the previous CI stack during migration. The stable packages/processing prefix lets SAM reuse unchanged workflow artifacts. If a screened plan touches a state machine or its execution role, UpdateDev exports T1_RESULT=REVIEW and T1_PLAN without executing. Review and execute the exact plan using the Bath SSO instructions from AI4NG-Deployment on uni-dev. Only DEPLOYED and UNCHANGED indicate automatic completion. Batch changes remain separate.

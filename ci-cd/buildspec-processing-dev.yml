@@ -1,0 +1,33 @@
+version: 0.2
+env:
+  shell: bash
+  variables:
+    SAM_CLI_TELEMETRY: '0'
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+      python: 3.12
+    commands:
+      - python3 -m venv /tmp/t1sam
+      - /tmp/t1sam/bin/pip install -q aws-sam-cli==1.175.0
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR"
+        # Do not hand a new candidate to the old unpatched deploy project during migration.
+        [[ "${T1_DEPLOY_POLICY:-}" == processing-dev-v3 ]] || { echo "Update AI4NG-T1-CI-dev with setup_bath_dev.py --apply first"; exit 1; }
+        [[ "$AWS_DEFAULT_REGION" == eu-west-2 && "$AI4NG_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+        [[ "$AI4NG_SOURCE_SHA" == "$CODEBUILD_RESOLVED_SOURCE_VERSION" ]]
+        [[ "$(aws sts get-caller-identity --query Account --output text)" == 748752133403 ]]
+        [[ "$ARTIFACT_BUCKET" == ai4ng-t1-dev-artifacts-748752133403 ]]
+        bash ci-cd/screen.sh
+        /tmp/t1sam/bin/python -B ci-cd/test_dev.py
+        sam=/tmp/t1sam/bin/sam
+        "$sam" validate --lint -t infra/trainingPipelineTemplate.yaml
+        "$sam" build -t infra/trainingPipelineTemplate.yaml
+        "$sam" package -t .aws-sam/build/template.yaml --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "packages/processing" --output-template-file packaged.yaml --no-progressbar
+        jq -n --arg rev "$AI4NG_SOURCE_SHA" '{revision:$rev}' > candidate.json
+artifacts:
+  files: [packaged.yaml, candidate.json]

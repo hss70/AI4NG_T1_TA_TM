@@ -71,7 +71,7 @@ class DevTests(unittest.TestCase):
         self.assertEqual(len(resources["DockerPipeline"]["Properties"]["Stages"]), 2)
         self.assertNotIn("cloudformation:",str(resources["DockerRole"]))
         self.assertNotIn("ecr:PutImage",str(resources["BuildRole"]))
-        self.assertNotIn("docker build",(HERE/"buildspec-dev.yml").read_text())
+        self.assertNotIn("docker build",(HERE/"buildspec-processing-dev.yml").read_text())
         self.assertIn("ProcessingEnabled=false",Path(setup.__file__).read_text())
 
     def test_preflight(self):
@@ -154,7 +154,15 @@ class DevTests(unittest.TestCase):
             if result.returncode:
                 self.assertFalse((p/'invoked').exists())
                 return None
+            if b"manual Bath SSO review of test-plan" in result.stdout:
+                self.assertFalse((p/'invoked').exists())
+                return 'REVIEW'
             return (p/'invoked').read_text()
+
+    def test_workflow_review(self):
+        self.assertEqual(self.simulate(resource="AWS::StepFunctions::StateMachine"),"REVIEW")
+        self.assertIn('packages/processing', (HERE/'buildspec-processing-dev.yml').read_text())
+        self.assertIn('T1_PLAN', resources["Deploy"]["Properties"]["Source"]["BuildSpec"])
 
     def test_allowed(self):
         args=self.simulate()
@@ -170,7 +178,7 @@ class DevTests(unittest.TestCase):
                 self.assertIsNone(self.simulate(**kwargs))
 
     def test_shell(self):
-        for file in ('buildspec-dev.yml','buildspec-docker-dev.yml'):
+        for file in ('buildspec-processing-dev.yml','buildspec-docker-dev.yml'):
           for phase in yaml.safe_load((HERE/file).read_text())["phases"].values():
             subprocess.run(['bash','-n'],input='\n'.join(phase['commands']),text=True,check=True)
 
